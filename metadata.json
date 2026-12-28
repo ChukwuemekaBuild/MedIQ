@@ -1,0 +1,6 @@
+{
+  "name": "MEDIQ",
+  "description": "Learn smarter. Analyze better. Excel in healthcare. An intelligent healthcare learning and clinical education platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
