@@ -28,7 +28,7 @@ const app = initializeApp(resolvedConfig);
 export const db = initializeFirestore(
   app,
   {
-    experimentalAutoDetectLongPolling: true,
+    experimentalForceLongPolling: true,
     ignoreUndefinedProperties: true,
   },
   resolvedConfig.firestoreDatabaseId
@@ -105,10 +105,19 @@ export async function testFirestoreConnection(): Promise<boolean> {
     }
   };
 
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return false;
+  }
+
   if ((await probe()) === "ok") return true;
-  await new Promise((r) => setTimeout(r, 2000));
+  await new Promise((r) => setTimeout(r, 1500));
+  if ((await probe()) === "ok") return true;
+  await new Promise((r) => setTimeout(r, 3000));
   if ((await probe()) === "ok") return true;
 
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return false;
+  }
   console.error("Please check your Firebase configuration.");
   return false;
 }

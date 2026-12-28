@@ -1,0 +1,66 @@
+{
+  "days": {
+    "2026-12-28": {
+      "date": "2026-12-28",
+      "totalRequests": 1,
+      "successfulRequests": 1,
+      "failedRequests": 0,
+      "rateLimit429Count": 0,
+      "cacheHits": 1,
+      "fallbackCount": 0,
+      "totalLatencyMs": 20938,
+      "latencySamples": 1,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "byProvider": {
+        "gemini": {
+          "requests": 1,
+          "successes": 1,
+          "failures": 0,
+          "rateLimited429": 0,
+          "cacheHits": 0,
+          "totalLatencyMs": 20938,
+          "latencySamples": 1,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "neuronsUsed": 0
+        }
+      },
+      "byModel": {
+        "gemini:gemini-3.5-flash-lite": {
+          "requests": 1,
+          "successes": 1,
+          "failures": 0,
+          "rateLimited429": 0,
+          "cacheHits": 0,
+          "totalLatencyMs": 20938,
+          "latencySamples": 1,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "neuronsUsed": 0
+        }
+      },
+      "byFeature": {
+        "explain": {
+          "requests": 1,
+          "successes": 1,
+          "failures": 0,
+          "rateLimited429": 0,
+          "cacheHits": 1,
+          "totalLatencyMs": 20938,
+          "latencySamples": 1,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "neuronsUsed": 0
+        }
+      },
+      "byActor": {
+        "ip:127.0.0.1": 1
+      },
+      "updatedAt": "2026-12-28T09:51:26.397Z",
+      "lastProviderUsed": "gemini",
+      "lastModelUsed": "gemini-3.5-flash-lite"
+    }
+  },
+  "observedLimits": {}
+}

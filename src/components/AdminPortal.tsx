@@ -392,7 +392,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setAdminChallengeSubs(dbChallengeSubs);
       setGroupsCount(dbGroupsCnt);
       setDiscussionsCount(dbDiscCnt);
-      fetch("/api/admin/storage-stats")
+      firebaseUser
+        .getIdToken()
+        .then((tok) =>
+          fetch("/api/admin/storage-stats", {
+            headers: { Authorization: `Bearer ${tok}` },
+          })
+        )
         .then((r) => r.json())
         .then((json) => {
           if (json?.success && json?.storage) setStorageStats(json.storage);

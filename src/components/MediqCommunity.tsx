@@ -576,8 +576,10 @@ export const MediqCommunity: React.FC<MediqCommunityProps> = ({
   const handleDeleteSharedResource = async (resItem: SharedResource) => {
     try {
       if (resItem.storedFileName) {
+        const tok = await firebaseUser?.getIdToken().catch(() => null);
         await fetch(`/api/shared-resources/files/${encodeURIComponent(resItem.storedFileName)}`, {
           method: "DELETE",
+          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
         }).catch(() => {});
       }
       await deleteSharedResource(resItem.id);

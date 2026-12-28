@@ -13,6 +13,7 @@ import {
   saveMaterial,
   saveUploadHistory,
 } from "../../services/firestoreService";
+import { auth } from "../../firebase";
 import {
   Edit,
   ExternalLink,
@@ -112,9 +113,15 @@ export const MaterialsManagementPanel: React.FC<MaterialsManagementPanelProps> =
 
         // Clean up old disk file if replacing
         if (editing?.storedFileName && editing.storedFileName !== storedFileName) {
-          fetch(`/api/materials/files/${encodeURIComponent(editing.storedFileName)}`, {
-            method: "DELETE",
-          }).catch(() => {});
+          auth.currentUser
+            ?.getIdToken()
+            .then((tok) =>
+              fetch(`/api/materials/files/${encodeURIComponent(editing.storedFileName!)}`, {
+                method: "DELETE",
+                headers: { Authorization: `Bearer ${tok}` },
+              })
+            )
+            .catch(() => {});
         }
       }
 
@@ -187,8 +194,10 @@ export const MaterialsManagementPanel: React.FC<MaterialsManagementPanelProps> =
     try {
       await deleteMaterial(mat.id);
       if (mat.storedFileName) {
+        const tok = await auth.currentUser?.getIdToken().catch(() => null);
         await fetch(`/api/materials/files/${encodeURIComponent(mat.storedFileName)}`, {
           method: "DELETE",
+          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
         }).catch(() => {});
       }
       await logAdminAction(adminUid, adminEmail, "DELETE_MATERIAL", `${mat.courseCode}: ${mat.title}`);

@@ -14,7 +14,7 @@ import {
   arrayUnion,
   increment,
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../firebase";
+import { auth, db, handleFirestoreError, OperationType } from "../firebase";
 import {
   TextbookRecord,
   TextbookChunk,
@@ -1708,28 +1708,33 @@ export async function uploadCommunityAttachment(file: File): Promise<CommunityAt
     body: form,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  if (!res.ok || data?.success === false) {
     throw new Error(data?.error || "Failed to upload attachment.");
   }
-  const mime = String(data.mimeType || file.type || "application/octet-stream");
-  const isImage = mime.startsWith("image/");
+  const uploaded = data?.file || data;
+  const mime = String(uploaded.mimeType || file.type || "application/octet-stream");
+  const isImage = uploaded.fileType === "image" || mime.startsWith("image/");
   return {
     id: makeDocId("att"),
-    fileName: String(data.fileName || file.name),
-    storedFileName: String(data.storedFileName || ""),
-    fileUrl: String(data.fileUrl || ""),
+    fileName: String(uploaded.originalName || uploaded.fileName || file.name),
+    storedFileName: String(uploaded.storedFileName || ""),
+    fileUrl: String(uploaded.fileUrl || ""),
     fileType: isImage ? "image" : "file",
     mimeType: mime,
-    sizeBytes: Number(data.fileSizeBytes || file.size || 0),
-    uploadedBy: "",
+    sizeBytes: Number(uploaded.size ?? uploaded.fileSizeBytes ?? file.size ?? 0),
+    uploadedBy: auth.currentUser?.uid || "",
     uploadedAt: new Date().toISOString(),
   };
 }
 
 export async function deleteCommunityAttachment(storedFileName: string): Promise<void> {
   if (!storedFileName) return;
+  const headers: Record<string, string> = {};
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  if (token) headers.Authorization = `Bearer ${token}`;
   await fetch(`/api/community-uploads/files/${encodeURIComponent(storedFileName)}`, {
     method: "DELETE",
+    headers,
   }).catch(() => {});
 }
 

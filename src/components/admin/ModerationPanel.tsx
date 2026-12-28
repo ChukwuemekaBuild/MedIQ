@@ -657,8 +657,10 @@ export const ModerationPanel: React.FC<ModerationPanelProps> = ({
                   onClick={async () => {
                     try {
                       if (r.storedFileName) {
+                        const tok = await firebaseUser?.getIdToken().catch(() => null);
                         await fetch(`/api/shared-resources/files/${encodeURIComponent(r.storedFileName)}`, {
                           method: "DELETE",
+                          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
                         }).catch(() => {});
                       }
                       await deleteSharedResource(r.id);

@@ -41,6 +41,7 @@ import {
   updateAiConfig,
   updateRoutingAndLimits,
   verifyAdminRequest,
+  verifySignedInRequest,
 } from "./server/aiEngine";
 import {
   checkSingleSessionQuestion,
@@ -67,6 +68,42 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: "25mb" }));
+
+// CORS allowlist so static deployments (e.g., GitHub Pages) can call this backend safely
+const EXTRA_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+function isOriginAllowed(origin: string): boolean {
+  if (!origin) return false;
+  const normalized = origin.replace(/\/+$/, "");
+  if (EXTRA_ALLOWED_ORIGINS.includes(normalized)) return true;
+  if (normalized === "https://chukwuemekabuild.github.io") return true;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") return true;
+    if (parsed.protocol === "https:" && /\.run\.app$/i.test(parsed.hostname)) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Mediq-User");
+    res.setHeader("Access-Control-Max-Age", "600");
+  }
+  if (req.method === "OPTIONS" && req.path.startsWith("/api/")) {
+    return res.status(204).end();
+  }
+  next();
+});
 
 // ==========================================
 // CENTRALIZED MULTI-PROVIDER AI ENGINE
@@ -1431,7 +1468,9 @@ app.post("/api/challenges/score", (req, res) => {
 // ==========================================
 // ADMIN STORAGE & SYSTEM HEALTH STATS
 // ==========================================
-app.get("/api/admin/storage-stats", (_req, res) => {
+app.get("/api/admin/storage-stats", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
   try {
     const materialsDir = path.resolve(process.cwd(), "data", "uploads");
     const sharedDir = path.resolve(process.cwd(), "data", "shared_uploads");
@@ -1594,7 +1633,9 @@ app.get("/api/materials/files/:filename", (req, res) => {
   res.sendFile(resolved);
 });
 
-app.delete("/api/materials/files/:filename", (req, res) => {
+app.delete("/api/materials/files/:filename", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
   const requested = path.basename(String(req.params.filename || ""));
   if (!requested || !/^[a-zA-Z0-9._-]+$/.test(requested)) {
     return res.status(400).json({ success: false, error: "Invalid filename." });
@@ -1688,7 +1729,9 @@ app.get("/api/community-uploads/files/:filename", (req, res) => {
   res.sendFile(resolved);
 });
 
-app.delete("/api/community-uploads/files/:filename", (req, res) => {
+app.delete("/api/community-uploads/files/:filename", async (req, res) => {
+  const auth = await verifySignedInRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(401).json({ success: false, error: auth.error || "Authentication required." });
   const requested = path.basename(String(req.params.filename || ""));
   if (!isSafeSegment(requested)) {
     return res.status(400).json({ success: false, error: "Invalid filename." });
@@ -1702,6 +1745,92 @@ app.delete("/api/community-uploads/files/:filename", (req, res) => {
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || "Failed to remove attachment." });
+  }
+});
+
+// Shared community study resources storage (data/shared_uploads)
+const SHARED_UPLOAD_DIR = path.resolve(process.cwd(), "data", "shared_uploads");
+fs.mkdirSync(SHARED_UPLOAD_DIR, { recursive: true });
+
+const sharedResourceStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, SHARED_UPLOAD_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const safeExt = ALLOWED_UPLOAD_EXTS.has(ext) ? ext : "";
+    cb(null, `${Date.now()}_${crypto.randomUUID()}${safeExt}`);
+  },
+});
+
+const sharedResourceUploadMiddleware = multer({
+  storage: sharedResourceStorage,
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      return cb(new Error("Unsupported file format for shared resources."));
+    }
+    cb(null, true);
+  },
+});
+
+app.post("/api/shared-resources/upload", (req, res) => {
+  sharedResourceUploadMiddleware.single("file")(req, res, (err: any) => {
+    if (err) {
+      return res.status(400).json({ success: false, error: err?.message || "Shared resource upload failed." });
+    }
+    const file = (req as any).file as Express.Multer.File | undefined;
+    if (!file) {
+      return res.status(400).json({ success: false, error: "No resource file received." });
+    }
+    const ext = path.extname(file.filename).toLowerCase();
+    res.json({
+      success: true,
+      file: {
+        originalName: path.basename(file.originalname || file.filename),
+        storedFileName: file.filename,
+        fileUrl: `/api/shared-resources/files/${encodeURIComponent(file.filename)}`,
+        mimeType: file.mimetype || MIME_BY_EXT[ext] || "application/octet-stream",
+        size: file.size,
+      },
+    });
+  });
+});
+
+app.get("/api/shared-resources/files/:filename", (req, res) => {
+  const requested = path.basename(String(req.params.filename || ""));
+  if (!requested || !/^[a-zA-Z0-9._-]+$/.test(requested)) {
+    return res.status(400).json({ success: false, error: "Invalid filename." });
+  }
+  const resolved = path.resolve(SHARED_UPLOAD_DIR, requested);
+  if (!resolved.startsWith(SHARED_UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
+    return res.status(404).json({ success: false, error: "Shared resource file not found." });
+  }
+  const ext = path.extname(resolved).toLowerCase();
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Type", MIME_BY_EXT[ext] || "application/octet-stream");
+  res.setHeader(
+    "Content-Disposition",
+    `${ext === ".pdf" || ALLOWED_IMAGE_EXTS.has(ext) || ext === ".txt" ? "inline" : "attachment"}; filename="${requested}"`
+  );
+  res.sendFile(resolved);
+});
+
+app.delete("/api/shared-resources/files/:filename", async (req, res) => {
+  const auth = await verifySignedInRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(401).json({ success: false, error: auth.error || "Authentication required." });
+  const requested = path.basename(String(req.params.filename || ""));
+  if (!requested || !/^[a-zA-Z0-9._-]+$/.test(requested)) {
+    return res.status(400).json({ success: false, error: "Invalid filename." });
+  }
+  const resolved = path.resolve(SHARED_UPLOAD_DIR, requested);
+  if (!resolved.startsWith(SHARED_UPLOAD_DIR + path.sep)) {
+    return res.status(400).json({ success: false, error: "Invalid file path." });
+  }
+  try {
+    if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to remove shared resource." });
   }
 });
 
@@ -2138,6 +2267,22 @@ app.post("/api/dedup/analyze-import", async (req, res) => {
 // VITE MIDDLEWARE & SERVER INITIALIZATION
 // ==========================================
 async function startServer() {
+  // Always return JSON for unknown /api/* routes (never fall through to Vite/SPA HTML)
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ success: false, error: "API endpoint not found." });
+  });
+
+  // Ensure unexpected errors on /api/* routes return JSON instead of Express HTML
+  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith("/api/")) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.message || "Internal server error.",
+      });
+    }
+    next(err);
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2148,9 +2293,6 @@ async function startServer() {
     const distPath = path.join(process.cwd(), "dist");
     app.use("/MedIQ", express.static(distPath));
     app.use(express.static(distPath));
-    app.all("/api/*", (_req, res) => {
-      res.status(404).json({ success: false, error: "API endpoint not found." });
-    });
     app.get(["/MedIQ", "/MedIQ/*", "*"], (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });

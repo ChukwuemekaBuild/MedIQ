@@ -1836,6 +1836,41 @@ export function getUsageSummary() {
 // ==========================================
 const BOOTSTRAPPED_ADMIN_EMAIL = "chukwuemekavictor726@gmail.com";
 
+export async function verifySignedInRequest(
+  authHeader: string | undefined,
+  firebaseConfig: { apiKey: string }
+): Promise<{ ok: boolean; uid?: string; email?: string; emailVerified?: boolean; error?: string }> {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return { ok: false, error: "Sign-in token required." };
+  }
+  const idToken = authHeader.slice("Bearer ".length).trim();
+  if (!idToken) return { ok: false, error: "Empty authorization token." };
+
+  try {
+    const lookupResp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!lookupResp.ok) return { ok: false, error: "Invalid or expired Firebase sign-in token." };
+    const lookupJson: any = await lookupResp.json();
+    const user = lookupJson?.users?.[0];
+    const uid = user?.localId as string | undefined;
+    if (!uid) return { ok: false, error: "Token did not resolve to a valid user." };
+    return {
+      ok: true,
+      uid,
+      email: String(user?.email || "").toLowerCase(),
+      emailVerified: Boolean(user?.emailVerified),
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Failed to verify sign-in token." };
+  }
+}
+
 export async function verifyAdminRequest(
   authHeader: string | undefined,
   firebaseConfig: { apiKey: string; projectId: string; firestoreDatabaseId: string }

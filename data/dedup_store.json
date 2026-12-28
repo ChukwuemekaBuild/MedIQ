@@ -10,6 +10,23 @@
   "exclusions": {},
   "auditHistory": [
     {
+      "id": "audit_1798451170140",
+      "auditedAt": "2026-12-28T09:46:10.140Z",
+      "auditedBy": "test-runner",
+      "totalExamined": 2,
+      "courseBankCount": 2,
+      "englishBankCount": 0,
+      "exactCount": 0,
+      "nearCount": 0,
+      "semanticCount": 0,
+      "templateCount": 0,
+      "needsReviewCount": 0,
+      "legitimateVariationCount": 0,
+      "aiVerifiedCount": 0,
+      "clusterCount": 0,
+      "durationMs": 1
+    },
+    {
       "id": "audit_1798447569814",
       "auditedAt": "2026-12-28T08:46:09.814Z",
       "auditedBy": "test-runner",
