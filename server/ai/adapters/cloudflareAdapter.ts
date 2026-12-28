@@ -10,6 +10,8 @@ import {
   ProviderRequestError,
   extractRetryAfterFromText,
   isRateLimitText,
+  isTimeoutError,
+  isTransientHttpError,
 } from "./base";
 
 function buildCloudflareMessages(request: AiUnifiedRequest): { role: string; content: string }[] {
@@ -97,8 +99,9 @@ export const cloudflareAdapter: ProviderAdapter = {
       body.temperature = request.temperature ?? provider.requestSettings.temperature;
     }
 
+    const attemptTimeoutMs = Math.max(1000, request.timeoutMs || provider.requestSettings.timeoutMs || 16_000);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), request.timeoutMs || provider.requestSettings.timeoutMs || 45_000);
+    const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
       const resp = await fetch(check.normalizedUrl, {
         method: "POST",
@@ -124,17 +127,20 @@ export const cloudflareAdapter: ProviderAdapter = {
           json?.errors?.[0]?.message || json?.messages?.[0]?.message || rawText.slice(0, 350) || `HTTP ${resp.status}`,
           apiToken
         );
-        const isRL = isRateLimitText(resp.status, cfErr) || /neuron|daily.*limit|quota/i.test(cfErr);
-        const isAuth = resp.status === 401 || resp.status === 403;
+        const timeoutHit = resp.status === 504 || resp.status === 408;
+        const isRL = !timeoutHit && (isRateLimitText(resp.status, cfErr) || /neuron|daily.*limit|quota/i.test(cfErr));
+        const isAuth = !timeoutHit && (resp.status === 401 || resp.status === 403);
+        const finalStatus = isRL ? 429 : resp.status || 502;
         throw new ProviderRequestError({
           message: `Cloudflare Workers AI (${modelPath}): ${cfErr}`,
-          status: isRL ? 429 : resp.status || 502,
+          status: finalStatus,
           providerId: provider.id,
           model: modelPath,
-          retryAfter: retryAfter || extractRetryAfterFromText(cfErr),
+          retryAfter: timeoutHit ? undefined : retryAfter || extractRetryAfterFromText(cfErr),
           isRateLimit: isRL,
           isAuthError: isAuth,
-          isRetryable: !isRL && !isAuth && resp.status >= 500,
+          isTimeout: timeoutHit,
+          isRetryable: !timeoutHit && !isRL && !isAuth && isTransientHttpError(finalStatus, cfErr),
         });
       }
 
@@ -160,15 +166,19 @@ export const cloudflareAdapter: ProviderAdapter = {
       };
     } catch (err: any) {
       if (err instanceof ProviderRequestError) throw err;
+      const timeoutHit = isTimeoutError(err);
       throw new ProviderRequestError({
         message: redactSecretFromText(
-          err?.name === "AbortError" ? `Cloudflare Workers AI (${modelPath}) timed out.` : err?.message || "Cloudflare Workers AI request failed.",
+          timeoutHit
+            ? `Cloudflare Workers AI (${modelPath}) timed out after ${Math.max(1, Math.round(attemptTimeoutMs / 1000))}s.`
+            : err?.message || "Cloudflare Workers AI request failed.",
           apiToken
         ),
-        status: err?.name === "AbortError" ? 504 : 502,
+        status: timeoutHit ? 504 : 502,
         providerId: provider.id,
         model: modelPath,
-        isRetryable: true,
+        isTimeout: timeoutHit,
+        isRetryable: !timeoutHit,
       });
     } finally {
       clearTimeout(timer);

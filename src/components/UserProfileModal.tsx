@@ -30,11 +30,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const [department, setDepartment] = useState(user.department || "");
   const [levelOrYear, setLevelOrYear] = useState(user.levelOrYear || "100 Level");
   const [semester, setSemester] = useState(user.semester || "First Semester");
-  const [bio, setBio] = useState(user.bio || "");
   const [coursesInterestText, setCoursesInterestText] = useState((user.coursesOfInterest || []).join(", "));
-  const [showBio, setShowBio] = useState(user.profilePrivacy?.showBio ?? true);
-  const [showCourses, setShowCourses] = useState(user.profilePrivacy?.showCourses ?? true);
-  const [showStats, setShowStats] = useState(user.profilePrivacy?.showStats ?? true);
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [saving, setSaving] = useState(false);
@@ -48,11 +44,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       setDepartment(user.department || "");
       setLevelOrYear(normalizeLevel(user.levelOrYear));
       setSemester(user.semester || "First Semester");
-      setBio(user.bio || "");
       setCoursesInterestText((user.coursesOfInterest || []).join(", "));
-      setShowBio(user.profilePrivacy?.showBio ?? true);
-      setShowCourses(user.profilePrivacy?.showCourses ?? true);
-      setShowStats(user.profilePrivacy?.showStats ?? true);
     }
   }, [isOpen, user]);
 
@@ -73,13 +65,11 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         department: department.trim(),
         levelOrYear,
         semester,
-        bio: bio.trim().slice(0, 300),
         coursesOfInterest: coursesInterestText
           .split(",")
           .map((c) => c.trim().toUpperCase())
           .filter(Boolean)
           .slice(0, 12),
-        profilePrivacy: { showBio, showCourses, showStats },
       });
       setSuccessMsg("Profile details updated successfully!");
       setTimeout(() => setSuccessMsg(""), 2500);
@@ -242,18 +232,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-semibold mb-1">Academic Bio (Community Profile)</label>
-            <textarea
-              rows={2}
-              maxLength={300}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="Short intro about your study goals..."
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-            />
-          </div>
-
-          <div>
             <label className="block font-semibold mb-1">Courses of Interest (comma-separated codes)</label>
             <input
               type="text"
@@ -262,22 +240,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               placeholder="e.g. BIO101, MTH101, COS101"
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-3 space-y-1.5">
-            <div className="font-bold text-slate-700 dark:text-slate-200">Community Profile Privacy</div>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={showBio} onChange={(e) => setShowBio(e.target.checked)} />
-              <span>Show my academic bio to peers</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={showCourses} onChange={(e) => setShowCourses(e.target.checked)} />
-              <span>Show my courses of interest</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={showStats} onChange={(e) => setShowStats(e.target.checked)} />
-              <span>Show my helpful answer stats</span>
-            </label>
           </div>
 
           <button

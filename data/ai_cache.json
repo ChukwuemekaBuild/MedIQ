@@ -25,5 +25,409 @@
     "createdAt": 1798451468210,
     "expiresAt": 1799661068210,
     "hits": 1
+  },
+  {
+    "key": "explain:58fd558cb8c2a48f",
+    "namespace": "explain",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "# Competitive Inhibition in Enzyme Kinetics\n\n## Mechanism of Action\nCompetitive inhibition is a form of reversible enzyme inhibition where a molecule other than the natural substrate competes directly for binding to the active site of an enzyme. \n\n*   **Structural Analogue:** The inhibitor typically bears a close structural and chemical resemblance to the true substrate, allowing it to fit into the enzyme's active site.\n*   **Mutually Exclusive Binding:** The enzyme can bind *either* the substrate ($S$) or the inhibitor ($I$), but not both simultaneously. Formation of the Enzyme-Inhibitor (EI) complex prevents the formation of the Enzyme-Substrate (ES) complex.\n*   **Reversibility:** Because the interaction is typically driven by non-covalent intermolecular forces (hydrogen bonding, hydrophobic interactions, electrostatic forces), the inhibition can be reversed by increasing the concentration of the substrate.\n\n---\n\n## Kinetic Parameters\nIn the presence of a competitive inhibitor, the kinetic profile of the enzyme changes in a predictable manner defined by the Michaelis-Menten equation:\n\n*   **$V_{max}$ (Maximum Velocity):** **Unchanged.** Because high concentrations of the substrate outcompete the inhibitor, the enzyme can eventually achieve its normal maximum turnover rate.\n*   **$K_m$ (Michaelis Constant):** **Increased (apparent $K_m$ or $K_{m}^{\\text{app}}$).** The apparent affinity of the enzyme for the substrate decreases because a higher substrate concentration is required to reach half-maximal velocity ($\\frac{1}{2}V_{max}$).\n*   **Lineweaver-Burk Plot (Double-Reciprocal):** The plot yields lines with different slopes and $x$-intercepts that intersect on the y-axis (at $\\frac{1}{V_{max}}$), characteristic of the unaltered $V_{max}$ and increased $-\\frac{1}{K_m}$.\n\n---\n\n## Laboratory and Clinical Correlations\nUnderstanding competitive inhibition is crucial for pharmacology and toxicology, as many drugs and poisons act through this mechanism.\n\n*   **Pharmacological Interventions (Statins):** Drugs like atorvastatin and simvastatin are competitive inhibitors of **HMG-CoA reductase**, the rate-limiting enzyme in hepatic cholesterol biosynthesis. They structurally mimic the natural substrate (HMG-CoA), reducing cholesterol production.\n*   **Antineoplastic Agents (Methotrexate):** Methotrexate is a competitive inhibitor of **dihydrofolate reductase (DHFR)**, blocking the formation of tetrahydrofolate. This halts DNA synthesis and is used in treating various cancers and autoimmune diseases.\n*   **Toxicology (Methanol Poisoning):** Ethanol is administered clinically as a competitive inhibitor for **alcohol dehydrogenase**. Ethanol has a higher affinity for the enzyme than toxic methanol, saturating the active site and preventing the liver from converting methanol into its lethal metabolites (formaldehyde and formic acid).\n\n---\n\n## 3 Key Takeaways\n1.  **Active Site Competition:** Competitive inhibitors bind reversibly to the active site, blocking the natural substrate from entering.\n2.  **Kinetic Signature:** They increase the $K_m$ (lower apparent affinity) while leaving the $V_{max}$ completely unchanged.\n3.  **Overcoming Inhibition:** The inhibitory effect can be completely overcome by adding high concentrations of the substrate.\n\n---\n\n*Educational Disclaimer: This content is for educational purposes only and should not be interpreted as clinical medical advice or used for the diagnosis or treatment of any medical condition.*",
+      "steps": [
+        {
+          "signature": "ErALCq0LAVjVB3tQ5W0n5QcpIVITvCw9QkG/47eYv+0xQRvtQLKKh9ubm2kKehrRZE27/DHP2iuIpclIHv9KkC/pb9WD3DIdOu9BLx5nrZvdnznHq2cnBJ9uNYZMHqnGgqK9uXvEugENWVxXr0kxX4eLimFdiWLxpJmezNmdywGeVZzQrToF72Z8U2y0UuyR0Fb3eBNKleSat4gzSUNKdTGL4f0FfazdnEf22WtF2MleyygLXdZZ8aI1yl2tMQ5vaf9nCDk+ODqGouMdo/sFxRkYV+3hVEltp3XwGgOow3oy2KCnfqlQejUp5uBBahnq1ulySvr7Ww4d1bztChoQZ9sDxl73B8Pwl3LnIqJLkgfiJVIaghOt00trs1bO3k5oDKQT/bGPExSwC0eeEAKir/pnr+jfQXCfpl+wx3vujRlrr1eR22ugKAIuS+iZvWkR8sySlSZqxBkKIl3iDfo5PssBzHYJGoamVyyte4UFT4f/H6KcpSNI6Msh/DtPjMV0TvFNAVxE/PjNstTRueQAzew5jocn8zizJqpQLlFKXrLOcMhiWrvNWq82CqCMoWZdpohsobi3UDtFmjDiXiYbl7E9XCkovujMx02Cyt6yq1Wk2hHtU/YY2LjdT25Ub4y0AH6jvxOKmevslBNj1QzjHH/kljDsru5x7uKSgcgiOGfppb4jfvr+NChKjOGSN+nKYclqAtRdmk1EhUFnwDq97WS5fOFgkydt5slICS8HmzOaa/wAItMjhcJTzdiIWFyTaFPbF/TLs4ij/Qhyy5/43F9xlrXRISKn6w2YHdOGuGV/dqVEqMHrFw0LEBX8IYKkahQIlHBYRTu2+EvScJ78yQdGcm1XZZ75d45yHnf+5qiX4UYQP+U94Gj07DxiUMhrZNiHgIQnunG9SeiaYltpejCy0rxoDtUJMNZ7VVAvIICtqnm52ElcK3sSWDljqeZljfX6cPccn3J8gFwHc/b5pWHcaoo4OqOjI+bUhl3ndEpZcjNZfNZoVQk9E/2s3ixzYasZDwxXXgxImVNHkHuYKuzNDjdCBnNYQfbOeE2TAI+30I/KVuSwo+AT1lndI+cEgltMBmUPYcNWKhA9Lcz9yMtRc0A9/mTkkqK0uqBPEE7yzFXV7OOEmwetmACsOLu38NxdCXC01RDcm65rQaFTA04I03wCk12OhBUVyPF7DB+hfBW9RuvfEY6jPYAY69sXXt4Ut3UyWk8a8FpsyxJQZ/IU/OyeI5bbRJBKbxINjMHkBmfzWGx8fHNQeLZjPxuMQIQKDJ+t85EynSv0eZQoBKF5G/hjZ2hZiLhEjiQQBwGt/y52K+w5gI4vKdAhiJsQgd0rS61dkU16noUz3q1Rn8EdFOhZf5FtwLMvWGd9kIz9FmfWIWnJlkGc7tz9OxrsK0IB+hbFKBgJHJgggKP/R8BYuvKpaJL+IWlGRDlIuQB0aUU80gtxKUFgMIo3510k8MMR8ba3J4GcdnRxsLDlmcdPoJQsvck2e6tosyap+9M6eNEcoi2DZcGiWJq06t1iJbEy8vlJq9caeJe3T2h+8o5chezXfkuSylV0XNMeXKOPLL+36WVKrXfu7uuMX/QFpm0v0XjJzK6rwdpippjAeNhM0ogyCzZxKUMR5E3Pq4tIahX1lOycQ9rkZurizOji7AXybMW9W2vWo4QDo/KjEC3kGg7tgB1IhV91PCrYRXoXZ+iR4r7Mkbw8LU/SvFV/BawAT1bOsezQ1bDb7RIhscH+d6OyhjIAWsmpq8qwFf69fQYFC4hFIsb7a9oYlZkZAHQQbt/FYHWrhqHIvQUvBnu+9/hy47EGOHOfLm/WuGQtutu89atyAQi1wB6j6jSjtymLv/MF7ySC4Qn462NZEv8MpDgzWC8YNbLpp6ACxK/YRcLDp82qwZpQtF4GyPqWA3PcwS9Wow8Sic2dJzO94bf5kQ==",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "# Competitive Inhibition in Enzyme Kinetics\n\n## Mechanism of Action\nCompetitive inhibition is a form of reversible enzyme inhibition where a molecule other than the natural substrate competes directly for binding to the active site of an enzyme. \n\n*   **Structural Analogue:** The inhibitor typically bears a close structural and chemical resemblance to the true substrate, allowing it to fit into the enzyme's active site.\n*   **Mutually Exclusive Binding:** The enzyme can bind *either* the substrate ($S$) or the inhibitor ($I$), but not both simultaneously. Formation of the Enzyme-Inhibitor (EI) complex prevents the formation of the Enzyme-Substrate (ES) complex.\n*   **Reversibility:** Because the interaction is typically driven by non-covalent intermolecular forces (hydrogen bonding, hydrophobic interactions, electrostatic forces), the inhibition can be reversed by increasing the concentration of the substrate.\n\n---\n\n## Kinetic Parameters\nIn the presence of a competitive inhibitor, the kinetic profile of the enzyme changes in a predictable manner defined by the Michaelis-Menten equation:\n\n*   **$V_{max}$ (Maximum Velocity):** **Unchanged.** Because high concentrations of the substrate outcompete the inhibitor, the enzyme can eventually achieve its normal maximum turnover rate.\n*   **$K_m$ (Michaelis Constant):** **Increased (apparent $K_m$ or $K_{m}^{\\text{app}}$).** The apparent affinity of the enzyme for the substrate decreases because a higher substrate concentration is required to reach half-maximal velocity ($\\frac{1}{2}V_{max}$).\n*   **Lineweaver-Burk Plot (Double-Reciprocal):** The plot yields lines with different slopes and $x$-intercepts that intersect on the y-axis (at $\\frac{1}{V_{max}}$), characteristic of the unaltered $V_{max}$ and increased $-\\frac{1}{K_m}$.\n\n---\n\n## Laboratory and Clinical Correlations\nUnderstanding competitive inhibition is crucial for pharmacology and toxicology, as many drugs and poisons act through this mechanism.\n\n*   **Pharmacological Interventions (Statins):** Drugs like atorvastatin and simvastatin are competitive inhibitors of **HMG-CoA reductase**, the rate-limiting enzyme in hepatic cholesterol biosynthesis. They structurally mimic the natural substrate (HMG-CoA), reducing cholesterol production.\n*   **Antineoplastic Agents (Methotrexate):** Methotrexate is a competitive inhibitor of **dihydrofolate reductase (DHFR)**, blocking the formation of tetrahydrofolate. This halts DNA synthesis and is used in treating various cancers and autoimmune diseases.\n*   **Toxicology (Methanol Poisoning):** Ethanol is administered clinically as a competitive inhibitor for **alcohol dehydrogenase**. Ethanol has a higher affinity for the enzyme than toxic methanol, saturating the active site and preventing the liver from converting methanol into its lethal metabolites (formaldehyde and formic acid).\n\n---\n\n## 3 Key Takeaways\n1.  **Active Site Competition:** Competitive inhibitors bind reversibly to the active site, blocking the natural substrate from entering.\n2.  **Kinetic Signature:** They increase the $K_m$ (lower apparent affinity) while leaving the $V_{max}$ completely unchanged.\n3.  **Overcoming Inhibition:** The inhibitory effect can be completely overcome by adding high concentrations of the substrate.\n\n---\n\n*Educational Disclaimer: This content is for educational purposes only and should not be interpreted as clinical medical advice or used for the diagnosis or treatment of any medical condition.*",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798495619993,
+    "expiresAt": 1799705219993,
+    "hits": 0
+  },
+  {
+    "key": "quiz:78b0bd7989068f18",
+    "namespace": "quiz",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"question\": \"Which of the following laboratory findings is most characteristic of early stage iron deficiency anemia?\",\n    \"option_a\": \"Decreased serum ferritin\",\n    \"option_b\": \"Decreased serum iron\",\n    \"option_c\": \"Increased total iron-binding capacity\",\n    \"option_d\": \"Decreased mean corpuscular volume\",\n    \"correct_answer\": \"Decreased serum ferritin\",\n    \"explanation\": \"Serum ferritin reflects total body iron stores and is the first parameter to decrease in iron deficiency, often before the development of overt anemia or microcytosis.\"\n  },\n  {\n    \"question\": \"In a patient with chronic kidney disease and iron deficiency anemia, which laboratory marker is most reliable for assessing iron availability for erythropoiesis due to its resistance to acute-phase inflammatory responses?\",\n    \"option_a\": \"Serum ferritin\",\n    \"option_b\": \"Serum iron\",\n    \"option_c\": \"Transferrin saturation\",\n    \"option_d\": \"Soluble transferrin receptor\",\n    \"correct_answer\": \"Soluble transferrin receptor\",\n    \"explanation\": \"Soluble transferrin receptor (sTfR) levels are proportional to cellular iron needs and erythropoietic activity, and unlike ferritin, they are not elevated by concurrent inflammatory states.\"\n  },\n  {\n    \"question\": \"Which peripheral blood smear finding is typically observed in moderate-to-severe iron deficiency anemia?\",\n    \"option_a\": \"Hypersegmented neutrophils\",\n    \"option_b\": \"Macrocytic ovalocytes\",\n    \"option_c\": \"Microcytic, hypochromic erythrocytes\",\n    \"option_d\": \"Spherocytes with polychromasia\",\n    \"correct_answer\": \"Microcytic, hypochromic erythrocytes\",\n    \"explanation\": \"Iron deficiency impairs hemoglobin synthesis, leading to smaller cells (microcytic) with an increased central pallor (hypochromic).\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3vdbbng+25Odd1N2E6sHy3GQmFd9+Gxo9ZZDM+S3UXe5DLk8raKWNPSJZXVykbnZ0AJ4Db6XdS388Zwo9fVbeur+XTYrr/Zop4DnmSx2/djhzK34Jp2JrEPQqa0smT6/JkDtT7Bgg86s1wUQHeGi78xyW6C4znP+qqhU87G+uEt7jUgeL8wzQB844r8peLy8oS+AYjFQr2rcBEgjvM=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"question\": \"Which of the following laboratory findings is most characteristic of early stage iron deficiency anemia?\",\n    \"option_a\": \"Decreased serum ferritin\",\n    \"option_b\": \"Decreased serum iron\",\n    \"option_c\": \"Increased total iron-binding capacity\",\n    \"option_d\": \"Decreased mean corpuscular volume\",\n    \"correct_answer\": \"Decreased serum ferritin\",\n    \"explanation\": \"Serum ferritin reflects total body iron stores and is the first parameter to decrease in iron deficiency, often before the development of overt anemia or microcytosis.\"\n  },\n  {\n    \"question\": \"In a patient with chronic kidney disease and iron deficiency anemia, which laboratory marker is most reliable for assessing iron availability for erythropoiesis due to its resistance to acute-phase inflammatory responses?\",\n    \"option_a\": \"Serum ferritin\",\n    \"option_b\": \"Serum iron\",\n    \"option_c\": \"Transferrin saturation\",\n    \"option_d\": \"Soluble transferrin receptor\",\n    \"correct_answer\": \"Soluble transferrin receptor\",\n    \"explanation\": \"Soluble transferrin receptor (sTfR) levels are proportional to cellular iron needs and erythropoietic activity, and unlike ferritin, they are not elevated by concurrent inflammatory states.\"\n  },\n  {\n    \"question\": \"Which peripheral blood smear finding is typically observed in moderate-to-severe iron deficiency anemia?\",\n    \"option_a\": \"Hypersegmented neutrophils\",\n    \"option_b\": \"Macrocytic ovalocytes\",\n    \"option_c\": \"Microcytic, hypochromic erythrocytes\",\n    \"option_d\": \"Spherocytes with polychromasia\",\n    \"correct_answer\": \"Microcytic, hypochromic erythrocytes\",\n    \"explanation\": \"Iron deficiency impairs hemoglobin synthesis, leading to smaller cells (microcytic) with an increased central pallor (hypochromic).\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798495635255,
+    "expiresAt": 1799100435255,
+    "hits": 0
+  },
+  {
+    "key": "flashcards:cf570beb7adade2e",
+    "namespace": "flashcards",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"front\": \"What event marks the beginning of systole?\",\n    \"back\": \"Closure of the atrioventricular (mitral and tricuspid) valves, producing the first heart sound (S1).\",\n    \"hint\": \"Think about the start of ventricular contraction.\"\n  },\n  {\n    \"front\": \"During which phase of the cardiac cycle do all four heart valves remain closed while ventricular pressure rises?\",\n    \"back\": \"Isovolumetric contraction.\",\n    \"hint\": \"Volume doesn't change, but pressure increases rapidly.\"\n  },\n  {\n    \"front\": \"What event triggers the second heart sound (S2)?\",\n    \"back\": \"Closure of the semilunar (aortic and pulmonary) valves at the onset of diastole.\",\n    \"hint\": \"Think about what happens when the ventricles start to relax.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3skjYBaTSrVvw7+dv7/yiTbQIRiJnrYXpHWT9Ywfi5U899KePBCDnNuft/xZdUiXijb0tx43S+dQeecSRqYzjaeOhSBm9yGeo0HRb+h2Bn6pibeASips5+g5kFWGrG5/cwRkxyReyUohMTzkkqHXWgd3Bn+FNFsCOCfmXO6QaWmQ0KtvmtBPbERw0mxPcVxqtfKFvTDbB+K1g07GwA=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"front\": \"What event marks the beginning of systole?\",\n    \"back\": \"Closure of the atrioventricular (mitral and tricuspid) valves, producing the first heart sound (S1).\",\n    \"hint\": \"Think about the start of ventricular contraction.\"\n  },\n  {\n    \"front\": \"During which phase of the cardiac cycle do all four heart valves remain closed while ventricular pressure rises?\",\n    \"back\": \"Isovolumetric contraction.\",\n    \"hint\": \"Volume doesn't change, but pressure increases rapidly.\"\n  },\n  {\n    \"front\": \"What event triggers the second heart sound (S2)?\",\n    \"back\": \"Closure of the semilunar (aortic and pulmonary) valves at the onset of diastole.\",\n    \"hint\": \"Think about what happens when the ventricles start to relax.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798495645889,
+    "expiresAt": 1799100445889,
+    "hits": 0
+  },
+  {
+    "key": "summary:090141930a8813a3",
+    "namespace": "summary",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "# High-Yield Study Sheet: Beta-Adrenergic Blockers (Beta Blockers)\n\n---\n\n## 1. High-Yield Points\n*   **Mechanism of Action:** Competitive antagonism of catecholamines (epinephrine/norepinephrine) at $\\beta$-adrenergic receptors $\\rightarrow$ $\\downarrow$ cAMP $\\rightarrow$ $\\downarrow$ heart rate (negative chronotropy), $\\downarrow$ contractility (negative inotropy), and $\\downarrow$ AV node conduction (negative dromotropy). \n*   **Renal Effect:** Blockade of $\\beta_1$ receptors on juxtaglomerular cells $\\rightarrow$ $\\downarrow$ renin release $\\rightarrow$ $\\downarrow$ Angiotensin II and aldosterone $\\rightarrow$ $\\downarrow$ blood pressure.\n*   **Cardiovascular Indications:** Hypertension, angina, post-MI (mortality benefit), heart failure (specifically carvedilol, metoprolol succinate, bisoprolol), and rate control in tachyarrhythmias (e.g., atrial fibrillation).\n*   **Non-CV Indications:** Glaucoma (timolol drops), migraine prophylaxis (propranolol), thyrotoxicosis (symptom control/blocks peripheral T4-to-T3 conversion), and essential tremor.\n*   **Receptor Selectivity Categories:**\n    *   **$\\beta_1$ Selective (Cardioselective):** Metoprolol, atenolol, bisoprolol, esmolol (MABE). *Safer in COPD/asthma and diabetes at lower doses.*\n    *   **Non-selective ($\\beta_1$ + $\\beta_2$):** Propranolol, timolol, nadolol, pindolol.\n    *   **Mixed ($\\beta_1$, $\\beta_2$, and $\\alpha_1$):** Carvedilol, labetalol (potent vasodilators).\n    *   **Intrinsic Sympathomimetic Activity (ISA):** Pindolol, acebutolol (partial agonists; cause less resting bradycardia—*avoid in post-MI*).\n\n---\n\n## 2. Common Exam Pitfalls & Mnemonics\n\n*   **Pitfall 1 (Asthma/COPD):** Administering non-selective beta-blockers ($\\beta_2$ blockade) triggers severe bronchospasm. *Exam Trap:* Even \"cardioselective\" agents lose selectivity at high doses and can precipitate asthma attacks.\n*   **Pitfall 2 (Diabetes):** Beta-blockers mask the early adrenergic warning signs of hypoglycemia (tremors, palpitations, tachycardia). *Note:* Sweating (cholinergically mediated) is **not** masked.\n*   **Pitfall 3 (Abrupt Cessation):** Never stop beta-blockers abruptly! Upregulation of receptors during chronic therapy leads to rebound tachycardia, severe hypertension, and sudden cardiac death (myocardial ischemia). *Always taper over 1–2 weeks.*\n*   **Pitfall 4 (Heart Failure):** While beta-blockers reduce mortality in chronic stable HF, starting them in **acute decompensated heart failure (ADHF)** will worsen the condition.\n\n> ### Mnemonics\n> *   **B-A-B-E-L (Cardioselective $\\beta_1$ blockers):** **B**isoprolol, **A**tenolol, **B**etaxolol, **E**smolol, **L**evobetaxolol, **M**etoprolol (*Think: MABE*).\n> *   **Masking Hypoglycemia:** **B**eta-blockers **M**ask **H**ypoglycemia (**BMH**).\n> *   **Side Effect Profile (The 4 \"B\"s):** \n>     *   **B**radycardia / **B**lock (AV block)\n>     *   **B**ronchospasm ($\\beta_2$ issue)\n>     *   **B**lood sugar masking (Hypoglycemia)\n>     *   **B**ad dreams / Depression (CNS penetration of lipophilic drugs like propranolol)\n\n---\n\n## 3. Diagnostic / Laboratory Highlights\n*   **ECG:** Monitor for prolonged PR interval (first-degree AV block) and excessive bradycardia (HR $< 60$ bpm).\n*   **Pulmonary Function Tests (PFTs):** Avoid non-selective agents if $\\text{FEV}_1$ is severely compromised.\n*   **Lipid Panel & Glucose:** May cause minor increases in triglycerides and HDL changes; masks hypoglycemic recovery (though HbA1c itself is unchanged, self-monitoring reliance shifts).\n*   **Thyroid Panel:** Used adjunctively in Thyroid Storm; does *not* alter TSH/T4 levels directly, but blocks peripheral conversion of T4 to T3 (specifically propranolol).\n\n---\n\n## 4. Clinical Correlation Summary\n\n| Clinical Scenario | Drug of Choice / Action | Key Caveat |\n| :--- | :--- | :--- |\n| **Post-Myocardial Infarction** | Metoprolol succinate, Carvedilol | Proven to reduce mortality and prevent remodeling. Avoid agents with ISA. |\n| **Chronic Heart Failure (Stable)** | Carvedilol, Metoprolol succinate, Bisoprolol | Start **low and go slow** (e.g., carvedilol starting at 3.125 mg BID). |\n| **Severe Asthma / COPD** | **CONTRAINDICATED** (Non-selective) | If absolutely necessary for cardiac reasons, use low-dose $\\beta_1$-selective (metoprolol/bisoprolol) with caution. |\n| **Variant (Prinzmetal) Angina** | **CAUTION / AVOID** | Unopposed alpha-1 vasoconstriction can worsen coronary vasospasm (use Calcium Channel Blockers instead). |\n| **Pheochromocytoma** | **Alpha-blockers FIRST** (e.g., phenoxybenzamine) | Never give a beta-blocker alone; unopposed alpha-1 vasoconstriction will cause a hypertensive crisis. |",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3tQBqzXc3h1cImXpHu5xM9dnhiFRFXJsWK4QmzY1A2oodWUr/oyRPh2uJJps1vOSAmwnDGDVwSi2gjz8PtapTza+S5LQQIuT0iIRiZICStBn4Q7pws/SmqWIIa7eNSq6msZNdWbzzZNSr4f+SQemQVge9xw9HBp7inTelrbTvB5kWdRTSfrONNXigR7y9g5VkpZUvhOLymryplSvsA=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "# High-Yield Study Sheet: Beta-Adrenergic Blockers (Beta Blockers)\n\n---\n\n## 1. High-Yield Points\n*   **Mechanism of Action:** Competitive antagonism of catecholamines (epinephrine/norepinephrine) at $\\beta$-adrenergic receptors $\\rightarrow$ $\\downarrow$ cAMP $\\rightarrow$ $\\downarrow$ heart rate (negative chronotropy), $\\downarrow$ contractility (negative inotropy), and $\\downarrow$ AV node conduction (negative dromotropy). \n*   **Renal Effect:** Blockade of $\\beta_1$ receptors on juxtaglomerular cells $\\rightarrow$ $\\downarrow$ renin release $\\rightarrow$ $\\downarrow$ Angiotensin II and aldosterone $\\rightarrow$ $\\downarrow$ blood pressure.\n*   **Cardiovascular Indications:** Hypertension, angina, post-MI (mortality benefit), heart failure (specifically carvedilol, metoprolol succinate, bisoprolol), and rate control in tachyarrhythmias (e.g., atrial fibrillation).\n*   **Non-CV Indications:** Glaucoma (timolol drops), migraine prophylaxis (propranolol), thyrotoxicosis (symptom control/blocks peripheral T4-to-T3 conversion), and essential tremor.\n*   **Receptor Selectivity Categories:**\n    *   **$\\beta_1$ Selective (Cardioselective):** Metoprolol, atenolol, bisoprolol, esmolol (MABE). *Safer in COPD/asthma and diabetes at lower doses.*\n    *   **Non-selective ($\\beta_1$ + $\\beta_2$):** Propranolol, timolol, nadolol, pindolol.\n    *   **Mixed ($\\beta_1$, $\\beta_2$, and $\\alpha_1$):** Carvedilol, labetalol (potent vasodilators).\n    *   **Intrinsic Sympathomimetic Activity (ISA):** Pindolol, acebutolol (partial agonists; cause less resting bradycardia—*avoid in post-MI*).\n\n---\n\n## 2. Common Exam Pitfalls & Mnemonics\n\n*   **Pitfall 1 (Asthma/COPD):** Administering non-selective beta-blockers ($\\beta_2$ blockade) triggers severe bronchospasm. *Exam Trap:* Even \"cardioselective\" agents lose selectivity at high doses and can precipitate asthma attacks.\n*   **Pitfall 2 (Diabetes):** Beta-blockers mask the early adrenergic warning signs of hypoglycemia (tremors, palpitations, tachycardia). *Note:* Sweating (cholinergically mediated) is **not** masked.\n*   **Pitfall 3 (Abrupt Cessation):** Never stop beta-blockers abruptly! Upregulation of receptors during chronic therapy leads to rebound tachycardia, severe hypertension, and sudden cardiac death (myocardial ischemia). *Always taper over 1–2 weeks.*\n*   **Pitfall 4 (Heart Failure):** While beta-blockers reduce mortality in chronic stable HF, starting them in **acute decompensated heart failure (ADHF)** will worsen the condition.\n\n> ### Mnemonics\n> *   **B-A-B-E-L (Cardioselective $\\beta_1$ blockers):** **B**isoprolol, **A**tenolol, **B**etaxolol, **E**smolol, **L**evobetaxolol, **M**etoprolol (*Think: MABE*).\n> *   **Masking Hypoglycemia:** **B**eta-blockers **M**ask **H**ypoglycemia (**BMH**).\n> *   **Side Effect Profile (The 4 \"B\"s):** \n>     *   **B**radycardia / **B**lock (AV block)\n>     *   **B**ronchospasm ($\\beta_2$ issue)\n>     *   **B**lood sugar masking (Hypoglycemia)\n>     *   **B**ad dreams / Depression (CNS penetration of lipophilic drugs like propranolol)\n\n---\n\n## 3. Diagnostic / Laboratory Highlights\n*   **ECG:** Monitor for prolonged PR interval (first-degree AV block) and excessive bradycardia (HR $< 60$ bpm).\n*   **Pulmonary Function Tests (PFTs):** Avoid non-selective agents if $\\text{FEV}_1$ is severely compromised.\n*   **Lipid Panel & Glucose:** May cause minor increases in triglycerides and HDL changes; masks hypoglycemic recovery (though HbA1c itself is unchanged, self-monitoring reliance shifts).\n*   **Thyroid Panel:** Used adjunctively in Thyroid Storm; does *not* alter TSH/T4 levels directly, but blocks peripheral conversion of T4 to T3 (specifically propranolol).\n\n---\n\n## 4. Clinical Correlation Summary\n\n| Clinical Scenario | Drug of Choice / Action | Key Caveat |\n| :--- | :--- | :--- |\n| **Post-Myocardial Infarction** | Metoprolol succinate, Carvedilol | Proven to reduce mortality and prevent remodeling. Avoid agents with ISA. |\n| **Chronic Heart Failure (Stable)** | Carvedilol, Metoprolol succinate, Bisoprolol | Start **low and go slow** (e.g., carvedilol starting at 3.125 mg BID). |\n| **Severe Asthma / COPD** | **CONTRAINDICATED** (Non-selective) | If absolutely necessary for cardiac reasons, use low-dose $\\beta_1$-selective (metoprolol/bisoprolol) with caution. |\n| **Variant (Prinzmetal) Angina** | **CAUTION / AVOID** | Unopposed alpha-1 vasoconstriction can worsen coronary vasospasm (use Calcium Channel Blockers instead). |\n| **Pheochromocytoma** | **Alpha-blockers FIRST** (e.g., phenoxybenzamine) | Never give a beta-blocker alone; unopposed alpha-1 vasoconstriction will cause a hypertensive crisis. |",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798495651145,
+    "expiresAt": 1799705251145,
+    "hits": 0
+  },
+  {
+    "key": "predictive:bfcd7bd6e51f1247",
+    "namespace": "questions",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "{\n  \"disclaimer\": \"These study recommendations are predictive and based on historical syllabus trends. They are explicitly NOT guaranteed future exam questions.\",\n  \"highYieldTopics\": [\n    {\n      \"topic\": \"Mitosis vs. Meiosis\",\n      \"rationale\": \"Fundamental concepts of cell division frequently tested for comparisons in chromosome number and genetic variation.\",\n      \"focusPoints\": [\n        \"Phases of mitosis and meiosis\",\n        \"Crossing over during Prophase I\",\n        \"Ploidy changes at each stage\"\n      ]\n    },\n    {\n      \"topic\": \"Mendelian Genetics and Punnett Squares\",\n      \"rationale\": \"Core problem-solving foundation for inheritance patterns, monohybrid, and dihybrid crosses.\",\n      \"focusPoints\": [\n        \"Law of Segregation\",\n        \"Law of Independent Assortment\",\n        \"Calculating phenotypic and genotypic ratios\"\n      ]\n    },\n    {\n      \"topic\": \"DNA Replication and Cell Cycle Regulation\",\n      \"rationale\": \"Crucial for understanding molecular biology and the checkpoints that prevent mutations or cancer.\",\n      \"focusPoints\": [\n        \"Cyclins and cyclin-dependent kinases (Cdks)\",\n        \"Leading and lagging strand synthesis\",\n        \"Enzymes involved like DNA polymerase and helicase\"\n      ]\n    },\n    {\n      \"topic\": \"Non-Mendelian Inheritance\",\n      \"rationale\": \"Often used in exams to test deeper understanding beyond basic dominant-recessive traits.\",\n      \"focusPoints\": [\n        \"Codominance and incomplete dominance\",\n        \"Sex-linked traits\",\n        \"Multiple alleles such as ABO blood groups\"\n      ]\n    }\n  ],\n  \"practiceQuestions\": [\n    {\n      \"question\": \"During which phase of meiosis does crossing over occur?\",\n      \"option_a\": \"Prophase I\",\n      \"option_b\": \"Metaphase I\",\n      \"option_c\": \"Prophase II\",\n      \"option_d\": \"Anaphase II\",\n      \"correct_answer\": \"A\",\n      \"explanation\": \"Crossing over, the exchange of genetic material between non-sister chromatids of homologous chromosomes, occurs during Prophase I of meiosis.\"\n    },\n    {\n      \"question\": \"What is the phenotypic ratio of a standard dihybrid cross between two heterozygous parents (AaBb x AaBb) assuming complete dominance?\",\n      \"option_a\": \"1:2:1\",\n      \"option_b\": \"3:1\",\n      \"option_c\": \"9:3:3:1\",\n      \"option_d\": \"1:1:1:1\",\n      \"correct_answer\": \"C\",\n      \"explanation\": \"A standard dihybrid cross between two heterozygous parents yields a classic Mendelian phenotypic ratio of 9:3:3:1.\"\n    },\n    {\n      \"question\": \"Which enzyme is primarily responsible for sealing the gaps between Okazaki fragments on the lagging strand during DNA replication?\",\n      \"option_a\": \"DNA Helicase\",\n      \"option_b\": \"DNA Polymerase III\",\n      \"option_c\": \"RNA Primase\",\n      \"option_d\": \"DNA Ligase\",\n      \"correct_answer\": \"D\",\n      \"explanation\": \"DNA ligase creates phosphodiester bonds to join the Okazaki fragments together into a continuous strand.\"\n    },\n    {\n      \"question\": \"A cross between a red-flowered plant (RR) and a white-flowered plant (WW) produces pink-flowered offspring (RW). This is an example of:\",\n      \"option_a\": \"Complete dominance\",\n      \"option_b\": \"Incomplete dominance\",\n      \"option_c\": \"Codominance\",\n      \"option_d\": \"Epistasis\",\n      \"correct_answer\": \"B\",\n      \"explanation\": \"Incomplete dominance occurs when the phenotype of the heterozygote is intermediate between the phenotypes of the two homozygotes.\"\n    },\n    {\n      \"question\": \"At which checkpoint in the cell cycle is the cell's DNA assessed for damage before entering mitosis?\",\n      \"option_a\": \"G1 checkpoint\",\n      \"option_b\": \"G2 checkpoint\",\n      \"option_c\": \"M checkpoint\",\n      \"option_d\": \"S checkpoint\",\n      \"correct_answer\": \"B\",\n      \"explanation\": \"The G2 checkpoint ensures that DNA replication in the S phase has been successfully completed and checks for DNA damage before the cell enters mitosis.\"\n    }\n  ]\n}",
+      "steps": [
+        {
+          "signature": "EqMBCqABAVjVB3uEjR7CwPCZTIBkZptmoiLmfo3KJ/6J/PyVStGoLOjPGsMpB7J7DGPZBshGxZu3rXvjuy2ybbfv44AlC88UVn/w0gc5hIoh9Z0u77V1DN5l9Ge/MdP+iTUAspbuT2mf0FdJSaYI3t28XxdC75Q9a1Bx0i4wp3conMcpOHg5IZtMx17YTQBce2rAzztAE2+iIHfdb92H4qHn27hZug==",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "{\n  \"disclaimer\": \"These study recommendations are predictive and based on historical syllabus trends. They are explicitly NOT guaranteed future exam questions.\",\n  \"highYieldTopics\": [\n    {\n      \"topic\": \"Mitosis vs. Meiosis\",\n      \"rationale\": \"Fundamental concepts of cell division frequently tested for comparisons in chromosome number and genetic variation.\",\n      \"focusPoints\": [\n        \"Phases of mitosis and meiosis\",\n        \"Crossing over during Prophase I\",\n        \"Ploidy changes at each stage\"\n      ]\n    },\n    {\n      \"topic\": \"Mendelian Genetics and Punnett Squares\",\n      \"rationale\": \"Core problem-solving foundation for inheritance patterns, monohybrid, and dihybrid crosses.\",\n      \"focusPoints\": [\n        \"Law of Segregation\",\n        \"Law of Independent Assortment\",\n        \"Calculating phenotypic and genotypic ratios\"\n      ]\n    },\n    {\n      \"topic\": \"DNA Replication and Cell Cycle Regulation\",\n      \"rationale\": \"Crucial for understanding molecular biology and the checkpoints that prevent mutations or cancer.\",\n      \"focusPoints\": [\n        \"Cyclins and cyclin-dependent kinases (Cdks)\",\n        \"Leading and lagging strand synthesis\",\n        \"Enzymes involved like DNA polymerase and helicase\"\n      ]\n    },\n    {\n      \"topic\": \"Non-Mendelian Inheritance\",\n      \"rationale\": \"Often used in exams to test deeper understanding beyond basic dominant-recessive traits.\",\n      \"focusPoints\": [\n        \"Codominance and incomplete dominance\",\n        \"Sex-linked traits\",\n        \"Multiple alleles such as ABO blood groups\"\n      ]\n    }\n  ],\n  \"practiceQuestions\": [\n    {\n      \"question\": \"During which phase of meiosis does crossing over occur?\",\n      \"option_a\": \"Prophase I\",\n      \"option_b\": \"Metaphase I\",\n      \"option_c\": \"Prophase II\",\n      \"option_d\": \"Anaphase II\",\n      \"correct_answer\": \"A\",\n      \"explanation\": \"Crossing over, the exchange of genetic material between non-sister chromatids of homologous chromosomes, occurs during Prophase I of meiosis.\"\n    },\n    {\n      \"question\": \"What is the phenotypic ratio of a standard dihybrid cross between two heterozygous parents (AaBb x AaBb) assuming complete dominance?\",\n      \"option_a\": \"1:2:1\",\n      \"option_b\": \"3:1\",\n      \"option_c\": \"9:3:3:1\",\n      \"option_d\": \"1:1:1:1\",\n      \"correct_answer\": \"C\",\n      \"explanation\": \"A standard dihybrid cross between two heterozygous parents yields a classic Mendelian phenotypic ratio of 9:3:3:1.\"\n    },\n    {\n      \"question\": \"Which enzyme is primarily responsible for sealing the gaps between Okazaki fragments on the lagging strand during DNA replication?\",\n      \"option_a\": \"DNA Helicase\",\n      \"option_b\": \"DNA Polymerase III\",\n      \"option_c\": \"RNA Primase\",\n      \"option_d\": \"DNA Ligase\",\n      \"correct_answer\": \"D\",\n      \"explanation\": \"DNA ligase creates phosphodiester bonds to join the Okazaki fragments together into a continuous strand.\"\n    },\n    {\n      \"question\": \"A cross between a red-flowered plant (RR) and a white-flowered plant (WW) produces pink-flowered offspring (RW). This is an example of:\",\n      \"option_a\": \"Complete dominance\",\n      \"option_b\": \"Incomplete dominance\",\n      \"option_c\": \"Codominance\",\n      \"option_d\": \"Epistasis\",\n      \"correct_answer\": \"B\",\n      \"explanation\": \"Incomplete dominance occurs when the phenotype of the heterozygote is intermediate between the phenotypes of the two homozygotes.\"\n    },\n    {\n      \"question\": \"At which checkpoint in the cell cycle is the cell's DNA assessed for damage before entering mitosis?\",\n      \"option_a\": \"G1 checkpoint\",\n      \"option_b\": \"G2 checkpoint\",\n      \"option_c\": \"M checkpoint\",\n      \"option_d\": \"S checkpoint\",\n      \"correct_answer\": \"B\",\n      \"explanation\": \"The G2 checkpoint ensures that DNA replication in the S phase has been successfully completed and checks for DNA damage before the cell enters mitosis.\"\n    }\n  ]\n}",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798495657843,
+    "expiresAt": 1799100457843,
+    "hits": 0
+  },
+  {
+    "key": "questions:ff6bc9e5eaa37efa",
+    "namespace": "questions",
+    "providerId": "cohere",
+    "model": "command-r-08-2024",
+    "value": {
+      "output_text": "{\n    \"question\": \"Which organelle is primarily responsible for energy production within a cell?\",\n    \"questionType\": \"mcq\",\n    \"option_a\": \"Mitochondria\",\n    \"option_b\": \"Ribosomes\",\n    \"option_c\": \"Golgi apparatus\",\n    \"option_d\": \"Nucleus\",\n    \"correct_answer\": \"A\",\n    \"explanation\": \"Mitochondria are often referred to as the 'powerhouses' of the cell due to their crucial role in cellular respiration and ATP synthesis.\",\n    \"reasoning\": \"While all organelles contribute to cellular function, mitochondria's specific role in energy production makes them the correct answer.\",\n    \"chapter\": \"Cellular Organelles\"\n}",
+      "steps": []
+    },
+    "createdAt": 1798495842070,
+    "expiresAt": 1799100642070,
+    "hits": 0
+  },
+  {
+    "key": "quiz:13e5dbfd3defb5f8",
+    "namespace": "quiz",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"question\": \"During which phase of the cardiac cycle does the 'a' wave in the jugular venous pulse occur?\",\n    \"option_a\": \"Ventricular systole\",\n    \"option_b\": \"Atrial systole\",\n    \"option_c\": \"Isovolumetric relaxation\",\n    \"option_d\": \"Rapid ventricular filling\",\n    \"correct_answer\": \"Atrial systole\",\n    \"explanation\": \"The 'a' wave in the jugular venous pulse is caused by right atrial contraction during atrial systole, which corresponds to the end of diastole in the ventricular cycle.\"\n  },\n  {\n    \"question\": \"What is the primary physiological event responsible for the closure of the atrioventricular (AV) valves?\",\n    \"option_a\": \"Ventricular pressure exceeding atrial pressure\",\n    \"option_b\": \"Atrial relaxation\",\n    \"option_c\": \"Aortic pressure exceeding ventricular pressure\",\n    \"option_d\": \"Ventricular repolarization\",\n    \"correct_answer\": \"Ventricular pressure exceeding atrial pressure\",\n    \"explanation\": \"The AV valves (mitral and tricuspid) close when the contracting ventricles generate a pressure higher than that in the respective atria, preventing backflow.\"\n  },\n  {\n    \"question\": \"Which heart sound is synchronously associated with the closure of the semilunar valves and marks the end of ventricular systole?\",\n    \"option_a\": \"First heart sound (S1)\",\n    \"option_b\": \"Second heart sound (S2)\",\n    \"option_c\": \"Third heart sound (S3)\",\n    \"option_d\": \"Fourth heart sound (S4)\",\n    \"correct_answer\": \"Second heart sound (S2)\",\n    \"explanation\": \"The second heart sound (S2) is produced by the closure of the aortic and pulmonary valves at the onset of isovolumetric relaxation, marking the end of ventricular systole.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqMBCqABAVjVB3sLMJUFjjABgN3v3bG9KZI9diWdvjQR9GuHPn/IX0XHySakvr4zVnNPp+oOCFBtFkWBiy28plAuV4e2Q98P+SuLhxR1JRZADGyVmxayfMK9aE4yxDRlLQdEo5ZNECMnYbQ/NLh2t0Steb6sWv0ciy8QML3Ult1leLamqFbXm6cM1u8u6HcbwKPzaECT6Lbw7fjsCOuWYjQR+8EbKQ==",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"question\": \"During which phase of the cardiac cycle does the 'a' wave in the jugular venous pulse occur?\",\n    \"option_a\": \"Ventricular systole\",\n    \"option_b\": \"Atrial systole\",\n    \"option_c\": \"Isovolumetric relaxation\",\n    \"option_d\": \"Rapid ventricular filling\",\n    \"correct_answer\": \"Atrial systole\",\n    \"explanation\": \"The 'a' wave in the jugular venous pulse is caused by right atrial contraction during atrial systole, which corresponds to the end of diastole in the ventricular cycle.\"\n  },\n  {\n    \"question\": \"What is the primary physiological event responsible for the closure of the atrioventricular (AV) valves?\",\n    \"option_a\": \"Ventricular pressure exceeding atrial pressure\",\n    \"option_b\": \"Atrial relaxation\",\n    \"option_c\": \"Aortic pressure exceeding ventricular pressure\",\n    \"option_d\": \"Ventricular repolarization\",\n    \"correct_answer\": \"Ventricular pressure exceeding atrial pressure\",\n    \"explanation\": \"The AV valves (mitral and tricuspid) close when the contracting ventricles generate a pressure higher than that in the respective atria, preventing backflow.\"\n  },\n  {\n    \"question\": \"Which heart sound is synchronously associated with the closure of the semilunar valves and marks the end of ventricular systole?\",\n    \"option_a\": \"First heart sound (S1)\",\n    \"option_b\": \"Second heart sound (S2)\",\n    \"option_c\": \"Third heart sound (S3)\",\n    \"option_d\": \"Fourth heart sound (S4)\",\n    \"correct_answer\": \"Second heart sound (S2)\",\n    \"explanation\": \"The second heart sound (S2) is produced by the closure of the aortic and pulmonary valves at the onset of isovolumetric relaxation, marking the end of ventricular systole.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798500145432,
+    "expiresAt": 1799104945432,
+    "hits": 0
+  },
+  {
+    "key": "flashcards:824b6b5067d50f69",
+    "namespace": "flashcards",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"front\": \"What is the first step of glycolysis?\",\n    \"back\": \"Phosphorylation of glucose to glucose-6-phosphate by hexokinase/glucokinase, consuming 1 ATP.\",\n    \"hint\": \"Irreversible, uses ATP\"\n  },\n  {\n    \"front\": \"Which enzyme catalyzes the isomerization of glucose-6-phosphate to fructose-6-phosphate?\",\n    \"back\": \"Phosphoglucose isomerase\",\n    \"hint\": \"Aldose to ketose conversion\"\n  },\n  {\n    \"front\": \"What is the rate-limiting, committed step of glycolysis?\",\n    \"back\": \"Phosphorylation of fructose-6-phosphate to fructose-1,6-bisphosphate by phosphofructokinase-1 (PFK-1).\",\n    \"hint\": \"Consumed 2nd ATP, regulated by AMP/ATP and F2,6BP\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3vPbEoPfw5+gKt69QI9wDGdm2G5HB28pjb0oZIFVspfhdwvbiqTA1miginQS57m0NpP9nzNnAP/G+e/SG1rq0VWtOVc2MO2ep9dT5mhAixbGOFqtC4axS801UdtxSergU1/IYUofaFTKE9QgN+DDrIldx6yuNTS/Tqf2VLt822bDHmzGLvqPnJdEGS86O72KhFw+I5u7ZSie1eeY98=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"front\": \"What is the first step of glycolysis?\",\n    \"back\": \"Phosphorylation of glucose to glucose-6-phosphate by hexokinase/glucokinase, consuming 1 ATP.\",\n    \"hint\": \"Irreversible, uses ATP\"\n  },\n  {\n    \"front\": \"Which enzyme catalyzes the isomerization of glucose-6-phosphate to fructose-6-phosphate?\",\n    \"back\": \"Phosphoglucose isomerase\",\n    \"hint\": \"Aldose to ketose conversion\"\n  },\n  {\n    \"front\": \"What is the rate-limiting, committed step of glycolysis?\",\n    \"back\": \"Phosphorylation of fructose-6-phosphate to fructose-1,6-bisphosphate by phosphofructokinase-1 (PFK-1).\",\n    \"hint\": \"Consumed 2nd ATP, regulated by AMP/ATP and F2,6BP\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798500146376,
+    "expiresAt": 1799104946376,
+    "hits": 0
+  },
+  {
+    "key": "flashcards:f1f6b9f09f07e6ba",
+    "namespace": "flashcards",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"front\": \"What is the primary function of the cell membrane?\",\n    \"back\": \"To regulate the movement of substances in and out of the cell, maintaining homeostasis.\",\n    \"hint\": \"Think of it as a selective gatekeeper.\"\n  },\n  {\n    \"front\": \"What is the fluid mosaic model?\",\n    \"back\": \"A model describing the cell membrane as a flexible lipid bilayer with embedded proteins that drift laterally.\",\n    \"hint\": \"Fluid means moving, mosaic means made of many pieces.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3vIvx/EMYcZGx+zHhgI50cIhlCNP6cIfhPsLwXM7sPBKEoNTZVEIeJyOu/LsCnY/DCiI1N8W0JFaq/iVTlnvRkWVY+KE42/tA25GjPtl5ksLlmkF7iM4zPPORoo4rDmAOCqvXgM8rI0zOZnKrRnCrGOGzYfEIdixPzLRoZseuT8hsGRNNLBq81kqJ4KIuDlUJCQCn34tbzRBDIB49w=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"front\": \"What is the primary function of the cell membrane?\",\n    \"back\": \"To regulate the movement of substances in and out of the cell, maintaining homeostasis.\",\n    \"hint\": \"Think of it as a selective gatekeeper.\"\n  },\n  {\n    \"front\": \"What is the fluid mosaic model?\",\n    \"back\": \"A model describing the cell membrane as a flexible lipid bilayer with embedded proteins that drift laterally.\",\n    \"hint\": \"Fluid means moving, mosaic means made of many pieces.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798500553253,
+    "expiresAt": 1799105353253,
+    "hits": 0
+  },
+  {
+    "key": "quiz:94b30b66810bf7e1",
+    "namespace": "quiz",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n\"question\": \"Which of the following sets of quantum numbers is not permissible for an electron in an atom?\",\n\"option_a\": \"n = 3, l = 2, ml = -2, ms = +1/2\",\n\"option_b\": \"n = 2, l = 2, ml = 0, ms = -1/2\",\n\"option_c\": \"n = 4, l = 1, ml = 0, ms = +1/2\",\n\"option_d\": \"n = 3, l = 0, ml = 0, ms = -1/2\",\n\"correct_answer\": \"option_b\",\n\"explanation\": \"For a given value of principal quantum number n, the azimuthal quantum number l can have integer values from 0 up to n - 1. Therefore, when n = 2, l cannot be 2.\"\n  },\n  {\n\"question\": \"What is the maximum number of electrons that can be accommodated in a subshell with an azimuthal quantum number l = 3?\",\n\"option_a\": \"6\",\n\"option_b\": \"10\",\n\"option_c\": \"14\",\n\"option_d\": \"18\",\n\"correct_answer\": \"option_c\",\n\"explanation\": \"The maximum number of electrons in a subshell is given by the formula 2(2l + 1). For l = 3 (which corresponds to the f subshell), the number of electrons is 2(2(3) + 1) = 14.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3tVV5dosfcq91bhlIlLU3NRKZHlhg73nwaKgZYm9Qu0JSpL562mDpVjSmUAZvog1NQUShSsC1Hv6vhseANVVGOLfUFHP+BpQjBVH0DbGyDH++vhQ8uI0qaxEB5KD3uLaZqG5eTukMfmjurDRuNAmUl+UP21F4XOfC4pIAmVz4CYtIXnzWNfMigMycZtIO0jHjQtUgeuQtE4ivLhWAU=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n\"question\": \"Which of the following sets of quantum numbers is not permissible for an electron in an atom?\",\n\"option_a\": \"n = 3, l = 2, ml = -2, ms = +1/2\",\n\"option_b\": \"n = 2, l = 2, ml = 0, ms = -1/2\",\n\"option_c\": \"n = 4, l = 1, ml = 0, ms = +1/2\",\n\"option_d\": \"n = 3, l = 0, ml = 0, ms = -1/2\",\n\"correct_answer\": \"option_b\",\n\"explanation\": \"For a given value of principal quantum number n, the azimuthal quantum number l can have integer values from 0 up to n - 1. Therefore, when n = 2, l cannot be 2.\"\n  },\n  {\n\"question\": \"What is the maximum number of electrons that can be accommodated in a subshell with an azimuthal quantum number l = 3?\",\n\"option_a\": \"6\",\n\"option_b\": \"10\",\n\"option_c\": \"14\",\n\"option_d\": \"18\",\n\"correct_answer\": \"option_c\",\n\"explanation\": \"The maximum number of electrons in a subshell is given by the formula 2(2l + 1). For l = 3 (which corresponds to the f subshell), the number of electrons is 2(2(3) + 1) = 14.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798500554405,
+    "expiresAt": 1799105354405,
+    "hits": 0
+  },
+  {
+    "key": "flashcards:e121eec0a64ac101",
+    "namespace": "flashcards",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"front\": \"What is the dot product of two perpendicular vectors?\",\n    \"back\": \"Zero\",\n    \"hint\": \"Cosine of 90 degrees\"\n  },\n  {\n    \"front\": \"What does the cross product of two vectors yield?\",\n    \"back\": \"A vector perpendicular to both original vectors\",\n    \"hint\": \"Right-hand rule\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3vSF/h0YkIxZHx5IDLRbi/6qqSyGqyE6MkLz3m6FppBNgBPpdXB48g+6mKvTDGDO572vE7CLTrzZb4h7nQRmgGtsp4e9WPBx8bFvlW7McWPU2QFT6GRJ88IP/4XptiMbnrR8Tx1LxFfNIpggYT73PnIrHNYitnlkXGt++GyhXLNSp17UAvLdhe0qsnn6mkA1DC0O71yPYDUKI/VrDY=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"front\": \"What is the dot product of two perpendicular vectors?\",\n    \"back\": \"Zero\",\n    \"hint\": \"Cosine of 90 degrees\"\n  },\n  {\n    \"front\": \"What does the cross product of two vectors yield?\",\n    \"back\": \"A vector perpendicular to both original vectors\",\n    \"hint\": \"Right-hand rule\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798500561235,
+    "expiresAt": 1799105361235,
+    "hits": 0
+  },
+  {
+    "key": "explore:3a27f7b028489d79",
+    "namespace": "explore",
+    "providerId": "groq",
+    "model": "qwen/qwen3.8-27b",
+    "value": {
+      "output_text": "### Direct Answer\nBeta blockers (also known as beta-adrenoreceptor antagonists) are a class of pharmacological agents that work by blocking the effects of the hormone epinephrine (adrenaline) and the neurotransmitter norepinephrine (noradrenaline) on beta adrenergic receptors. By inhibiting these receptors, they primarily reduce heart rate, myocardial contractility, and blood pressure. They are a cornerstone in the treatment of **hypertension, angina, arrhythmias, heart failure, and migraine prophylaxis**.\n\n### Detailed Explanation\nTo understand beta blockers, one must first understand the sympathetic nervous system. When stimulated, the sympathetic nervous system releases catecholamines (epinephrine and norepinephrine), which bind to beta receptors ($\\beta$-receptors) in various tissues.\n\nBeta blockers work by competitively occupying these binding sites, preventing catecholamines from exerting their effects. This results in a decrease in cardiac output (via reduced heart rate and force of contraction) and, depending on the specific type of blocker, a reduction in peripheral vascular resistance.\n\n**Receptor Subtypes and Selectivity:**\n*   **$\\beta_1$ Receptors**: Predominantly located in the **heart**. Blockade leads to negative chronotropic (slows heart rate), negative dromotropic (slows conduction), and negative inotropic (reduces contractility) effects.\n*   **$\\beta_2$ Receptors**: Primarily located in the **lungs (bronchial smooth muscle)** and blood vessels. Blockade can cause bronchoconstriction (narrowing of airways) and increased peripheral vascular resistance.\n*   **$\\beta_3$ Receptors**: Involvement in lipolysis and thermogenesis (less clinically relevant for standard beta blockers).\n\n**Classification:**\n1.  **Selective $\\beta_1$ Blockers** (e.g., Atenolol, Metoprolol, Bisoprolol): Block only $\\beta_1$ receptors. Preferred in patients with asthma or COPD because they have less impact on bronchial $\\beta_2$ receptors.\n2.  **Non-Selective Beta Blockers** (e.g., Propranolol, Timolol): Block both $\\beta_1$ and $\\beta_2$ receptors. Useful for anxiety, migraine, and hypertension, but contraindicated in severe asthma due to the risk of bronchospasm.\n3.  **Beta Blockers with Intrinsic Sympathomimetic Activity (ISA)** (e.g., Pindolol, Celiprolol): Have weak activating effects on beta receptors while blocking catecholamines. They cause less reduction in heart rate compared to non-ISA agents.\n4.  **Combined $\\alpha/\\beta$ Blockers** (e.g., Labetalol, Carvedilol): Block both alpha and beta receptors. This combination prevents the reflex tachycardia often seen with beta-blockade alone and is effective in preventing hypertensive crises in pregnancy (Labetalol).\n\n### Key Subtopics\n1.  **Therapeutic Indications**:\n    *   **Cardiovascular**: Hypertension, Chronic Heart Failure (specifically Carvedilol, Metoprolol succinate, Bisoprolol), Angina Pectoris (stable), Post-Myocardial Infarction (reduces mortality).\n    *   **Arrhythmias**: Supraventricular tachycardia (SVT), Atrial fibrillation (rate control).\n    *   **Non-Cardiovascular**: Migraine prophylaxis, Essential Tremor, Performance Anxiety (Propranolol), Glaucoma (topical Timolol), Pheochromocytoma (only after alpha-blockade is established).\n2.  **Mechanisms of Action**: Competitive antagonism at G-protein coupled receptors (Gs for $\\beta_1$, Gs for $\\beta_2$), leading to decreased cAMP levels.\n3.  **Side Effects and Toxicity**:\n    *   Bradycardia, Hypotension, Fatigue.\n    *   Bronchospasm (Propranolol > Atenolol).\n    *   Masking hypoglycemic symptoms in diabetics (e.g., tachycardia) but does not mask hypoglycemia itself (sweating still occurs).\n    *   Peripheral vasoconstriction/Cold extremities.\n    *   Rebound syndrome",
+      "steps": []
+    },
+    "createdAt": 1798501537568,
+    "expiresAt": 1798587937568,
+    "hits": 0
+  },
+  {
+    "key": "flashcards:d64eff3e66cf88c2",
+    "namespace": "flashcards",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"front\": \"Where does the majority of sodium and water reabsorption occur in the nephron?\",\n    \"back\": \"Proximal Convoluted Tubule (PCT)\",\n    \"hint\": \"About 65% happens here.\"\n  },\n  {\n    \"front\": \"What is the primary driver of reabsorption in the PCT?\",\n    \"back\": \"Na+/K+ ATPase pump on the basolateral membrane\",\n    \"hint\": \"Active transport mechanism.\"\n  },\n  {\n    \"front\": \"Which segment of the loop of Henle is impermeable to water?\",\n    \"back\": \"Thick ascending limb\",\n    \"hint\": \"Diluting segment.\"\n  },\n  {\n    \"front\": \"What transporter is inhibited by loop diuretics like furosemide?\",\n    \"back\": \"Na+/K+/2Cl- cotransporter (NKCC2)\",\n    \"hint\": \"Located in the thick ascending limb.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqMBCqABAVjVB3sw1Bk2Rg79LB6JrGE3cHtVWeuQ1JIF7zQ2QnKTSlaGoFbhixF6e5jq6tGuOEZTkzgzuXeBJKO5bePNEb4PxrZjJHb6/F/JDa/+7gd8XNs+ZggWf5VliN1LbDPYLZXDx3ROFzju8tmlqRBeTyR44wsjjVLFAebQTQBwmEG3F+MyXCTvydWDkeN5b/qjPfLoNdg6f7SXtipphvUu/A==",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"front\": \"Where does the majority of sodium and water reabsorption occur in the nephron?\",\n    \"back\": \"Proximal Convoluted Tubule (PCT)\",\n    \"hint\": \"About 65% happens here.\"\n  },\n  {\n    \"front\": \"What is the primary driver of reabsorption in the PCT?\",\n    \"back\": \"Na+/K+ ATPase pump on the basolateral membrane\",\n    \"hint\": \"Active transport mechanism.\"\n  },\n  {\n    \"front\": \"Which segment of the loop of Henle is impermeable to water?\",\n    \"back\": \"Thick ascending limb\",\n    \"hint\": \"Diluting segment.\"\n  },\n  {\n    \"front\": \"What transporter is inhibited by loop diuretics like furosemide?\",\n    \"back\": \"Na+/K+/2Cl- cotransporter (NKCC2)\",\n    \"hint\": \"Located in the thick ascending limb.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798501548000,
+    "expiresAt": 1799106348000,
+    "hits": 0
+  },
+  {
+    "key": "quiz:1cdb41514dd03f98",
+    "namespace": "quiz",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"question\": \"Which of the following is the primary mechanism of action of beta-lactam antibiotics?\",\n    \"option_a\": \"Inhibition of 30S ribosomal subunit\",\n    \"option_b\": \"Inhibition of peptidoglycan cross-linking by binding to penicillin-binding proteins (PBPs)\",\n    \"option_c\": \"Disruption of the bacterial cell membrane integrity\",\n    \"option_d\": \"Inhibition of DNA gyrase and topoisomerase IV\",\n    \"correct_answer\": \"option_b\",\n    \"explanation\": \"Beta-lactam antibiotics structurally mimic the D-alanyl-D-alanine terminus of peptidoglycan precursors, allowing them to bind to and inhibit penicillin-binding proteins (PBPs), which prevents the cross-linking of the peptidoglycan cell wall.\"\n  },\n  {\n    \"question\": \"Resistance to beta-lactam antibiotics in Gram-negative bacteria is most commonly mediated by which of the following mechanisms?\",\n    \"option_a\": \"Production of beta-lactamase enzymes\",\n    \"option_b\": \"Alteration of the 50S ribosomal subunit\",\n    \"option_c\": \"Active efflux pumps specific to aminoglycosides\",\n    \"option_d\": \"Upregulation of folic acid synthesis pathways\",\n    \"correct_answer\": \"option_a\",\n    \"explanation\": \"The most common mechanism of bacterial resistance to beta-lactams is the production of beta-lactamases, enzymes that hydrolyze the characteristic beta-lactam ring, rendering the antibiotic inactive.\"\n  },\n  {\n    \"question\": \"Why are beta-lactam antibiotics generally ineffective against Mycoplasma species?\",\n    \"option_a\": \"Mycoplasma species produce high levels of beta-lactamase\",\n    \"option_b\": \"Mycoplasma species have an impermeable outer membrane\",\n    \"option_c\": \"Mycoplasma species lack a peptidoglycan cell wall entirely\",\n    \"option_d\": \"Mycoplasma species actively pump out beta-lactams using efflux pumps\",\n    \"correct_answer\": \"option_c\",\n    \"explanation\": \"Mycoplasma species naturally lack a peptidoglycan cell wall, meaning they do not possess the target (penicillin-binding proteins involved in cell wall synthesis) that beta-lactam antibiotics act upon.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqMBCqABAVjVB3txkRE+In0yS9F0Dd5p86ZS2swvgSPaEiCxNlsAU6hQYBvtYfKImkEJ2ndG+fHH/sj4wSCiYGG6ETWR7TaP+Y+CZlGKYqQ3aTJ2m2ZVCPUCoRMOkhdCNoZU6oYwAtqxe6/0gwQ/Z3KM3WWqIeMGD/e3PY+7dICD8VctH22OULlc47T1qArIwuE+cfqhoaSIDMsLgsa0WhZReuD6jA==",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"question\": \"Which of the following is the primary mechanism of action of beta-lactam antibiotics?\",\n    \"option_a\": \"Inhibition of 30S ribosomal subunit\",\n    \"option_b\": \"Inhibition of peptidoglycan cross-linking by binding to penicillin-binding proteins (PBPs)\",\n    \"option_c\": \"Disruption of the bacterial cell membrane integrity\",\n    \"option_d\": \"Inhibition of DNA gyrase and topoisomerase IV\",\n    \"correct_answer\": \"option_b\",\n    \"explanation\": \"Beta-lactam antibiotics structurally mimic the D-alanyl-D-alanine terminus of peptidoglycan precursors, allowing them to bind to and inhibit penicillin-binding proteins (PBPs), which prevents the cross-linking of the peptidoglycan cell wall.\"\n  },\n  {\n    \"question\": \"Resistance to beta-lactam antibiotics in Gram-negative bacteria is most commonly mediated by which of the following mechanisms?\",\n    \"option_a\": \"Production of beta-lactamase enzymes\",\n    \"option_b\": \"Alteration of the 50S ribosomal subunit\",\n    \"option_c\": \"Active efflux pumps specific to aminoglycosides\",\n    \"option_d\": \"Upregulation of folic acid synthesis pathways\",\n    \"correct_answer\": \"option_a\",\n    \"explanation\": \"The most common mechanism of bacterial resistance to beta-lactams is the production of beta-lactamases, enzymes that hydrolyze the characteristic beta-lactam ring, rendering the antibiotic inactive.\"\n  },\n  {\n    \"question\": \"Why are beta-lactam antibiotics generally ineffective against Mycoplasma species?\",\n    \"option_a\": \"Mycoplasma species produce high levels of beta-lactamase\",\n    \"option_b\": \"Mycoplasma species have an impermeable outer membrane\",\n    \"option_c\": \"Mycoplasma species lack a peptidoglycan cell wall entirely\",\n    \"option_d\": \"Mycoplasma species actively pump out beta-lactams using efflux pumps\",\n    \"correct_answer\": \"option_c\",\n    \"explanation\": \"Mycoplasma species naturally lack a peptidoglycan cell wall, meaning they do not possess the target (penicillin-binding proteins involved in cell wall synthesis) that beta-lactam antibiotics act upon.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798501549727,
+    "expiresAt": 1799106349727,
+    "hits": 0
+  },
+  {
+    "key": "explore:e9c7e8171cfde96b",
+    "namespace": "explore",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "### Direct Answer\nNon-selective beta-blockers (such as propranolol) are strictly contraindicated in patients with asthma because they block beta-2 adrenergic receptors in the bronchial smooth muscle, leading to bronchoconstriction (narrowing of the airways) and potentially triggering severe, life-threatening asthma attacks.\n\n---\n\n### Detailed Explanation\n*Source: Internal Database Match & Standard Pharmacology Principles*\n\nTo understand why beta-blockers pose a major risk in asthma, we must look at how the Autonomic Nervous System (ANS) regulates the respiratory system:\n\n1. **Receptor Distribution:** \n   * **Beta-1 ($\\beta_1$) receptors** are primarily located in the heart, where they increase heart rate and contractility.\n   * **Beta-2 ($\\beta_2$) receptors** are predominantly found in the smooth muscle of the bronchioles, where they mediate bronchodilation (relaxation and opening of the airways), as well as in blood vessels and skeletal muscle.\n\n2. **The Mechanism of Action:** \n   * Under normal physiological stress or sympathetic stimulation, endogenous catecholamines (like epinephrine/adrenaline) bind to $\\beta_2$ receptors in the lungs to keep the airways dilated.\n   * **Non-selective beta-blockers** (e.g., propranolol, timolol, nadolol) block both $\\beta_1$ and $\\beta_2$ receptors indiscriminately. When a non-selective beta-blocker occupies $\\beta_2$ receptors, it prevents epinephrine from relaxing the bronchial smooth muscle. \n   * Furthermore, it blunts the effectiveness of emergency rescue medications like **albuterol** (a short-acting beta-2 agonist), rendering standard asthma treatments much less effective.\n\n3. **Cardioselective Alternatives:**\n   * Because of this dangerous side effect, if a patient with mild/controlled asthma *must* be prescribed a beta-blocker (e.g., for hypertension or heart failure), physicians typically choose **cardioselective beta-blockers** (e.g., metoprolol, atenolol, bisoprolol). These drugs preferentially target $\\beta_1$ receptors in the heart. However, even cardioselective agents must be used with extreme caution and at low doses, because \"cardioselectivity\" is dose-dependent and can be lost at higher concentrations, potentially triggering bronchospasm.\n\n---\n\n### Key Subtopics\n* **Adrenergic Receptors:** Differentiation between $\\beta_1$ (cardiac) and $\\beta_2$ (pulmonary/vascular) receptors.\n* **Receptor Selectivity:** The pharmacological spectrum ranging from non-selective antagonists to cardioselective antagonists.\n* **Drug-Drug / Drug-Disease Interactions:** How beta-blockers antagonize the bronchodilating effects of beta-2 agonists (like albuterol).\n* **Respiratory Pharmacology:** Pathophysiology of bronchospasm versus bronchodilation.\n\n---\n\n### Important Definitions\n* **Beta-blocker:** A class of medications that block the action of catecholamines (adrenaline and noradrenaline) on beta-adrenergic receptors, lowering heart rate and blood pressure.\n* **Non-selective Beta-blocker:** An agent that blocks both $\\beta_1$ and $\\beta_2$ adrenergic receptors equally across various organ systems.\n* **Cardioselectivity:** The relative preference of a beta-blocker for $\\beta_1$ receptors located in the cardiac tissue over $\\beta_2$ receptors.\n* **Bronchospasm:** Sudden constriction of the muscles in the walls of the bronchioles, making it difficult to breathe.\n* **Bronchodilation:** The widening of the airways (bronchioles) resulting from the relaxation of bronchial smooth muscle.\n\n---\n\n### Related Study Questions\n1. Why does blocking beta-2 receptors in the lungs lead to respiratory distress in asthmatic patients?\n2. What is the pharmacological difference between propranolol and metoprolol regarding receptor affinity?\n3. How do non-selective beta-blockers interfere with the mechanism of action of emergency asthma rescue inhalers (e.g., albuterol)?\n4. Under what clinical circumstances might a physician cautiously prescribe a cardioselective beta-blocker to a patient with reactive airway disease?\n\n---\n\n### Reliability & Scope Note\nThis educational response was formulated primarily using the **Internal MedIQ Database Note** on ANS Pharmacology regarding non-selective beta-blockers and asthma, supplemented by standard pharmacological principles. \n\n*Disclaimer: This content is intended strictly for academic research, JAMB/UTME preparation, and university-level study. It does not constitute personalized medical advice, diagnosis, or treatment.*",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3tnJNdpjATzUXOLWZp8d0K1Oj5IS7nuUrKE8ndtTKHX7dgQFDn/PeYMF2F3bJjEXkJ/mAcfmX1XtA8yYnAtlFxuo7wC0caPaOXAXfhry+vnhZ5V2ls6dxrdCgzVaaX1s5LwB83SOph4ylk4h1ZphM/xzOraPBX18Qm2Zt0Ay/5qwCP3Y3eOsMoXaC61eKzbuxzMniVCK3MxAJtrKC8=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "### Direct Answer\nNon-selective beta-blockers (such as propranolol) are strictly contraindicated in patients with asthma because they block beta-2 adrenergic receptors in the bronchial smooth muscle, leading to bronchoconstriction (narrowing of the airways) and potentially triggering severe, life-threatening asthma attacks.\n\n---\n\n### Detailed Explanation\n*Source: Internal Database Match & Standard Pharmacology Principles*\n\nTo understand why beta-blockers pose a major risk in asthma, we must look at how the Autonomic Nervous System (ANS) regulates the respiratory system:\n\n1. **Receptor Distribution:** \n   * **Beta-1 ($\\beta_1$) receptors** are primarily located in the heart, where they increase heart rate and contractility.\n   * **Beta-2 ($\\beta_2$) receptors** are predominantly found in the smooth muscle of the bronchioles, where they mediate bronchodilation (relaxation and opening of the airways), as well as in blood vessels and skeletal muscle.\n\n2. **The Mechanism of Action:** \n   * Under normal physiological stress or sympathetic stimulation, endogenous catecholamines (like epinephrine/adrenaline) bind to $\\beta_2$ receptors in the lungs to keep the airways dilated.\n   * **Non-selective beta-blockers** (e.g., propranolol, timolol, nadolol) block both $\\beta_1$ and $\\beta_2$ receptors indiscriminately. When a non-selective beta-blocker occupies $\\beta_2$ receptors, it prevents epinephrine from relaxing the bronchial smooth muscle. \n   * Furthermore, it blunts the effectiveness of emergency rescue medications like **albuterol** (a short-acting beta-2 agonist), rendering standard asthma treatments much less effective.\n\n3. **Cardioselective Alternatives:**\n   * Because of this dangerous side effect, if a patient with mild/controlled asthma *must* be prescribed a beta-blocker (e.g., for hypertension or heart failure), physicians typically choose **cardioselective beta-blockers** (e.g., metoprolol, atenolol, bisoprolol). These drugs preferentially target $\\beta_1$ receptors in the heart. However, even cardioselective agents must be used with extreme caution and at low doses, because \"cardioselectivity\" is dose-dependent and can be lost at higher concentrations, potentially triggering bronchospasm.\n\n---\n\n### Key Subtopics\n* **Adrenergic Receptors:** Differentiation between $\\beta_1$ (cardiac) and $\\beta_2$ (pulmonary/vascular) receptors.\n* **Receptor Selectivity:** The pharmacological spectrum ranging from non-selective antagonists to cardioselective antagonists.\n* **Drug-Drug / Drug-Disease Interactions:** How beta-blockers antagonize the bronchodilating effects of beta-2 agonists (like albuterol).\n* **Respiratory Pharmacology:** Pathophysiology of bronchospasm versus bronchodilation.\n\n---\n\n### Important Definitions\n* **Beta-blocker:** A class of medications that block the action of catecholamines (adrenaline and noradrenaline) on beta-adrenergic receptors, lowering heart rate and blood pressure.\n* **Non-selective Beta-blocker:** An agent that blocks both $\\beta_1$ and $\\beta_2$ adrenergic receptors equally across various organ systems.\n* **Cardioselectivity:** The relative preference of a beta-blocker for $\\beta_1$ receptors located in the cardiac tissue over $\\beta_2$ receptors.\n* **Bronchospasm:** Sudden constriction of the muscles in the walls of the bronchioles, making it difficult to breathe.\n* **Bronchodilation:** The widening of the airways (bronchioles) resulting from the relaxation of bronchial smooth muscle.\n\n---\n\n### Related Study Questions\n1. Why does blocking beta-2 receptors in the lungs lead to respiratory distress in asthmatic patients?\n2. What is the pharmacological difference between propranolol and metoprolol regarding receptor affinity?\n3. How do non-selective beta-blockers interfere with the mechanism of action of emergency asthma rescue inhalers (e.g., albuterol)?\n4. Under what clinical circumstances might a physician cautiously prescribe a cardioselective beta-blocker to a patient with reactive airway disease?\n\n---\n\n### Reliability & Scope Note\nThis educational response was formulated primarily using the **Internal MedIQ Database Note** on ANS Pharmacology regarding non-selective beta-blockers and asthma, supplemented by standard pharmacological principles. \n\n*Disclaimer: This content is intended strictly for academic research, JAMB/UTME preparation, and university-level study. It does not constitute personalized medical advice, diagnosis, or treatment.*",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798501565933,
+    "expiresAt": 1798587965933,
+    "hits": 0
+  },
+  {
+    "key": "flashcards:a955042e3b5ada02",
+    "namespace": "flashcards",
+    "providerId": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "value": {
+      "output_text": "[\n  {\n    \"front\": \"What is the primary purpose of the urea cycle?\",\n    \"back\": \"To convert toxic ammonia into urea for excretion by the kidneys.\",\n    \"hint\": \"Think about nitrogen waste disposal.\"\n  },\n  {\n    \"front\": \"Where does the first step of the urea cycle take place?\",\n    \"back\": \"Mitochondria\",\n    \"hint\": \"It occurs in the matrix of this organelle before moving to the cytosol.\"\n  },\n  {\n    \"front\": \"What is the rate-limiting enzyme of the urea cycle?\",\n    \"back\": \"Carbamoyl phosphate synthetase I\",\n    \"hint\": \"It requires N-acetylglutamate as an allosteric activator.\"\n  }\n]",
+      "steps": [
+        {
+          "signature": "EqQBCqEBAVjVB3uAxZhqgtYLi+uRxsLKF3Vwv5zJaRLTGPlB0N+v9S+O7jQi9DCGd2QzAyDykc7jLFHF+0+OAT46WnaXhgxQKL3F/9xp9UU6ZOQEwm7L6QUnsFNe0jXFcVTkkfW/+e6nYgUY2QZIeqzvcR8VKdjkY6MiuD/Ug2qu74afomBaTinHDj6NIdb7KibrbuBfPD4KxHu7aBQB6mqYDcDGyYQ=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "[\n  {\n    \"front\": \"What is the primary purpose of the urea cycle?\",\n    \"back\": \"To convert toxic ammonia into urea for excretion by the kidneys.\",\n    \"hint\": \"Think about nitrogen waste disposal.\"\n  },\n  {\n    \"front\": \"Where does the first step of the urea cycle take place?\",\n    \"back\": \"Mitochondria\",\n    \"hint\": \"It occurs in the matrix of this organelle before moving to the cytosol.\"\n  },\n  {\n    \"front\": \"What is the rate-limiting enzyme of the urea cycle?\",\n    \"back\": \"Carbamoyl phosphate synthetase I\",\n    \"hint\": \"It requires N-acetylglutamate as an allosteric activator.\"\n  }\n]",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "createdAt": 1798501573310,
+    "expiresAt": 1799106373310,
+    "hits": 0
   }
 ]

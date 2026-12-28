@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import { MediqLogo } from "./MediqLogo";
-import { WhatsAppChannelButton } from "./WhatsAppChannelButton";
 import { ShieldCheck, AlertTriangle, X } from "lucide-react";
 
 interface FooterProps {
@@ -27,9 +26,6 @@ export const Footer: React.FC<FooterProps> = ({ onSelectTab }) => {
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Your intelligent examination preparation and academic learning platform for JAMB/UTME and University students across all disciplines.
           </p>
-          <div className="flex flex-col items-start gap-2.5">
-            <WhatsAppChannelButton variant="footer" />
-          </div>
         </div>
 
         {/* Col 2: Core Platform Navigation */}
@@ -58,7 +54,7 @@ export const Footer: React.FC<FooterProps> = ({ onSelectTab }) => {
             <li>• JAMB / UTME Candidates</li>
             <li>• University Students (All Faculties)</li>
             <li>• Medical &amp; Health Science Students</li>
-            <li>• Educators &amp; Study Groups</li>
+            <li>• Educators &amp; Researchers</li>
           </ul>
         </div>
 

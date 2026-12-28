@@ -16,11 +16,9 @@ import {
   ShieldCheck,
   Sparkles,
   Stethoscope,
-  Users,
   X,
   Layers,
   Cloud,
-  MessageSquare,
 } from "lucide-react";
 import { ADMIN_ITEM, HOME_ITEMS, NAV_SECTIONS, NavItem } from "../data/navigation";
 
@@ -52,10 +50,6 @@ export function renderNavIcon(iconName: NavItem["iconName"], className = "w-4 h-
       return <Calendar className={className} />;
     case "notes":
       return <FileText className={className} />;
-    case "groups":
-      return <Users className={className} />;
-    case "community":
-      return <MessageSquare className={className} />;
     case "clinical":
       return <Stethoscope className={className} />;
     case "admin":
@@ -171,19 +165,14 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           </div>
         ))}
 
-        {(isAdmin || isModerator) && (
+        {isAdmin && (
           <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
             {!compact && (
               <span className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 Manage
               </span>
             )}
-            {renderItem(
-              isAdmin
-                ? ADMIN_ITEM
-                : { ...ADMIN_ITEM, label: "Moderation", shortLabel: "Mod", description: "Moderate discussions & reports" },
-              compact
-            )}
+            {renderItem(ADMIN_ITEM, compact)}
           </div>
         )}
       </div>

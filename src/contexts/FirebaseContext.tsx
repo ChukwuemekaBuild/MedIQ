@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   User,
   onAuthStateChanged,
@@ -16,6 +16,12 @@ import {
   testFirestoreConnection,
 } from "../firebase";
 import { UserProfile } from "../types";
+import { clearUserScopedCache } from "../utils/firebaseCache";
+import {
+  trackAuthCheck,
+  trackFirestoreRead,
+  trackFirestoreWrite,
+} from "../utils/firebaseUsageTracker";
 
 interface FirebaseContextValue {
   firebaseUser: User | null;
@@ -41,38 +47,39 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [isModerator, setIsModerator] = useState(false);
   const [connectionOk, setConnectionOk] = useState(true);
+  const lastUidRef = useRef<string | null>(null);
+  const profileInFlightRef = useRef<{ uid: string; promise: Promise<UserProfile | null> } | null>(null);
 
   const loadOrCreateUserProfile = async (fbUser: User): Promise<UserProfile | null> => {
-    const userPath = `users/${fbUser.uid}`;
-    const isBootstrappedAdmin =
-      Boolean(fbUser.emailVerified) &&
-      fbUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    if (profileInFlightRef.current && profileInFlightRef.current.uid === fbUser.uid) {
+      return profileInFlightRef.current.promise;
+    }
 
-    try {
-      let adminFlag = isBootstrappedAdmin;
-      let modFlag = isBootstrappedAdmin;
-      if (!adminFlag && fbUser.emailVerified) {
-        try {
-          const adminDoc = await getDoc(doc(db, "admins", fbUser.uid));
-          adminFlag = adminDoc.exists();
-          if (adminFlag) modFlag = true;
-        } catch {
-          // Non-admin read denial expected for students
+    const promise = (async (): Promise<UserProfile | null> => {
+      const userPath = `users/${fbUser.uid}`;
+      const isBootstrappedAdmin =
+        Boolean(fbUser.emailVerified) &&
+        fbUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      trackAuthCheck(1);
+
+      try {
+        let adminFlag = isBootstrappedAdmin;
+        if (!adminFlag && fbUser.emailVerified) {
+          try {
+            const adminDoc = await getDoc(doc(db, "admins", fbUser.uid));
+            trackFirestoreRead("admins", 1);
+            adminFlag = adminDoc.exists();
+          } catch {
+            // Non-admin read denial expected for students
+          }
         }
-      }
-      if (!modFlag && fbUser.emailVerified) {
-        try {
-          const modDoc = await getDoc(doc(db, "moderators", fbUser.uid));
-          modFlag = modDoc.exists();
-        } catch {
-          // Non-moderator expected
-        }
-      }
-      setIsAdmin(adminFlag);
-      setIsModerator(modFlag);
-      setIsSuperAdmin(isBootstrappedAdmin);
+        setIsAdmin(adminFlag);
+        setIsModerator(adminFlag);
+        setIsSuperAdmin(isBootstrappedAdmin);
 
       const userSnap = await getDoc(doc(db, "users", fbUser.uid));
+      trackFirestoreRead("users", 1);
       if (userSnap.exists()) {
         const data = userSnap.data() as Record<string, any>;
         const superAdminFlag = isBootstrappedAdmin || (adminFlag && data.role === "super_admin");
@@ -81,8 +88,6 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ? "super_admin"
           : adminFlag
           ? "admin"
-          : modFlag
-          ? "moderator"
           : data.role || "student";
         const mapped: UserProfile = {
           id: fbUser.uid,
@@ -149,16 +154,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       };
 
       await setDoc(doc(db, "users", fbUser.uid), newProfilePayload);
-      await setDoc(doc(db, "publicProfiles", fbUser.uid), {
-        uid: fbUser.uid,
-        displayName: newProfilePayload.fullName,
-        userType: newProfilePayload.userType,
-        learningStreakDays: 1,
-        totalChallengeScore: 0,
-        badgesCount: 0,
-        showOnLeaderboard: true,
-        updatedAt: nowIso,
-      });
+      trackFirestoreWrite("users", 1);
 
       const created: UserProfile = {
         id: fbUser.uid,
@@ -228,6 +224,16 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       return null;
     }
+    })();
+
+    profileInFlightRef.current = { uid: fbUser.uid, promise };
+    try {
+      return await promise;
+    } finally {
+      if (profileInFlightRef.current?.promise === promise) {
+        profileInFlightRef.current = null;
+      }
+    }
   };
 
   useEffect(() => {
@@ -251,6 +257,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      const nextUid = fbUser?.uid || null;
+      if (lastUidRef.current && lastUidRef.current !== nextUid) {
+        clearUserScopedCache(lastUidRef.current);
+      }
+      lastUidRef.current = nextUid;
       setFirebaseUser(fbUser);
       if (fbUser) {
         await loadOrCreateUserProfile(fbUser);
@@ -281,7 +292,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const signOutUser = async () => {
+    const prevUid = auth.currentUser?.uid;
     await firebaseSignOut(auth);
+    clearUserScopedCache(prevUid);
+    lastUidRef.current = null;
     setProfile(null);
     setIsAdmin(false);
     setIsSuperAdmin(false);
@@ -326,10 +340,20 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       "dailyRemindersEnabled",
     ];
 
+    let hasChanges = false;
     for (const k of allowedKeys) {
-      if (updated[k] !== undefined) {
-        safeUpdates[k] = updated[k];
+      if (updated[k] === undefined) continue;
+      const prevVal = profile?.[k];
+      const nextVal = updated[k];
+      if (profile && JSON.stringify(prevVal) === JSON.stringify(nextVal)) {
+        continue;
       }
+      safeUpdates[k] = nextVal;
+      hasChanges = true;
+    }
+
+    if (!hasChanges) {
+      return; // Skip no-op Firestore write
     }
 
     const isBootstrappedAdmin =
@@ -348,35 +372,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     try {
       await setDoc(doc(db, "users", firebaseUser.uid), mergePayload, { merge: true });
-      const shouldSyncPublic =
-        updated.fullName !== undefined ||
-        updated.userType !== undefined ||
-        updated.showOnLeaderboard !== undefined ||
-        updated.learningStreakDays !== undefined ||
-        updated.bio !== undefined ||
-        updated.coursesOfInterest !== undefined ||
-        updated.profilePrivacy !== undefined;
-
-      if (shouldSyncPublic) {
-        const privacy = updated.profilePrivacy || profile?.profilePrivacy;
-        await setDoc(
-          doc(db, "publicProfiles", firebaseUser.uid),
-          {
-            uid: firebaseUser.uid,
-            displayName: updated.fullName || profile?.fullName || firebaseUser.displayName || "MedIQ Learner",
-            userType: updated.userType || profile?.userType || "Student",
-            learningStreakDays: updated.learningStreakDays ?? profile?.learningStreakDays ?? 1,
-            showOnLeaderboard: updated.showOnLeaderboard ?? profile?.showOnLeaderboard ?? true,
-            bio: (updated.bio ?? profile?.bio ?? "").slice(0, 400),
-            coursesOfInterest: (updated.coursesOfInterest ?? profile?.coursesOfInterest ?? []).slice(0, 30),
-            showBio: privacy?.showBio ?? true,
-            showCourses: privacy?.showCourses ?? true,
-            showStats: privacy?.showStats ?? true,
-            updatedAt: nowIso,
-          },
-          { merge: true }
-        );
-      }
+      trackFirestoreWrite("users", 1);
       setProfile((prev) => (prev ? { ...prev, ...updated } : prev));
     } catch (error) {
       const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();

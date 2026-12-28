@@ -1,7 +1,6 @@
 import React from "react";
 import heroImg from "../assets/images/hero_medical_research_1798199633826.jpg";
 import { MediqLogo } from "./MediqLogo";
-import { WhatsAppChannelButton } from "./WhatsAppChannelButton";
 import {
   ArrowRight,
   BookOpen,
@@ -12,9 +11,7 @@ import {
   GraduationCap,
   Layers,
   LineChart,
-  MessageSquare,
   Trophy,
-  Users,
 } from "lucide-react";
 
 interface LandingPageProps {
@@ -175,7 +172,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <span>Open My Dashboard</span>
                 <ArrowRight className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
               </button>
-              <WhatsAppChannelButton variant="hero" />
             </div>
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
@@ -345,32 +341,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </button>
             );
           })}
-        </div>
-      </section>
-
-      {/* SECTION E: COMMUNITY */}
-      <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pb-12">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5">
-          <div className="space-y-2 max-w-2xl">
-            <p className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
-              <Users className="w-4 h-4" /> Academic Community
-            </p>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-              Collaborate in Course Study Groups &amp; Peer Discussions
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Join topic discussions, course group chats, live study sessions, peer tutoring, and official announcements alongside your examination preparation.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <button
-              onClick={() => go("community")}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <MessageSquare className="w-4 h-4" />
-              <span>Open Community</span>
-            </button>
-          </div>
         </div>
       </section>
     </div>

@@ -21,24 +21,23 @@ import {
 } from "./utils/offlineStorage";
 import { useFirebase } from "./contexts/FirebaseContext";
 import {
+  batchDeleteNotifications,
+  batchMarkNotificationsRead,
   deleteBookmark,
   deleteMaterialBookmark,
   deleteUserNotification,
   fetchAnnouncements,
   fetchBankQuestions,
-  fetchCommunityMemberships,
   fetchCourses,
   fetchEnglishQuestions,
   fetchExamConfigFromDb,
   fetchMaterialBookmarks,
   fetchMaterials,
   fetchPlatformConfig,
-  fetchPublicProfiles,
   fetchUserAttempts,
   fetchUserBookmarks,
-  subscribeUserNotifications,
+  fetchUserNotifications,
   makeDocId,
-  markNotificationRead,
   saveBookmark,
   saveExamConfigToDb,
   saveMaterialBookmark,
@@ -70,9 +69,7 @@ import { SmartFlashcards } from "./components/SmartFlashcards";
 import { AnalyticsAndWeakness } from "./components/AnalyticsAndWeakness";
 import { StudyPlannerAndRevision } from "./components/StudyPlannerAndRevision";
 import { NotesAndResources } from "./components/NotesAndResources";
-import { StudyGroups } from "./components/StudyGroups";
 import { ChallengeArena } from "./components/ChallengeArena";
-import { MediqCommunity } from "./components/MediqCommunity";
 import { PastQuestionsHub } from "./components/PastQuestionsHub";
 
 // Modals
@@ -134,15 +131,13 @@ export function App() {
   const [materialBookmarks, setMaterialBookmarks] = useState<MaterialBookmark[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [firestoreNotifications, setFirestoreNotifications] = useState<AppNotification[]>([]);
-  const [joinedCommunitiesCount, setJoinedCommunitiesCount] = useState<number>(0);
-  const [publicProfiles, setPublicProfiles] = useState<any[]>([]);
-  const [platformConfig, setPlatformConfig] = useState<PlatformConfig>({
+  const [, setPlatformConfig] = useState<PlatformConfig>({
     studentUploadRetentionDays: 7,
     maxStudentUploadMb: 15,
     maxLibraryUploadMb: 25,
-    allowStudentCommunityPosting: true,
-    allowPrivateMessaging: true,
-    allowSharedResources: true,
+    allowStudentCommunityPosting: false,
+    allowPrivateMessaging: false,
+    allowSharedResources: false,
   });
 
   const [notifications, setNotifications] = useState([
@@ -217,8 +212,8 @@ export function App() {
     };
   }, []);
 
-  // Load shared published bank questions, courses, English bank, materials, and exam config
-  const refreshSharedData = async () => {
+  // Load lightweight shared metadata on sign-in (cached; avoids downloading thousands of questions on dashboard load)
+  const loadCoreSharedData = async (forceRefresh = false) => {
     if (!firebaseUser) {
       setBankQuestions([]);
       setCourses([]);
@@ -228,19 +223,13 @@ export function App() {
       return;
     }
     try {
-      const [qs, cfg, crs, eng, mats, anns, pCfg] = await Promise.all([
-        fetchBankQuestions(false).catch(() => []),
-        fetchExamConfigFromDb().catch(() => null),
-        fetchCourses(false).catch(() => []),
-        fetchEnglishQuestions(false).catch(() => []),
-        fetchMaterials(false).catch(() => []),
-        fetchAnnouncements(false).catch(() => []),
-        fetchPlatformConfig().catch(() => null),
+      const [cfg, crs, anns, pCfg] = await Promise.all([
+        fetchExamConfigFromDb(forceRefresh).catch(() => null),
+        fetchCourses(false, forceRefresh).catch(() => []),
+        fetchAnnouncements(false, forceRefresh).catch(() => []),
+        fetchPlatformConfig(forceRefresh).catch(() => null),
       ]);
-      setBankQuestions(qs);
       setCourses(crs);
-      setEnglishQuestions(eng);
-      setMaterials(mats);
       setAnnouncements(anns);
       if (cfg) setJambConfig(cfg);
       if (pCfg) setPlatformConfig(pCfg);
@@ -249,20 +238,65 @@ export function App() {
     }
   };
 
+  // Lazy loaders invoked only when a view actually needs heavy banks/materials
+  const ensureQuestionsLoaded = async (forceRefresh = false) => {
+    if (!firebaseUser) return;
+    try {
+      const [qs, eng] = await Promise.all([
+        fetchBankQuestions(false, 2500, forceRefresh).catch(() => []),
+        fetchEnglishQuestions(false, 2000, forceRefresh).catch(() => []),
+      ]);
+      setBankQuestions(qs);
+      setEnglishQuestions(eng);
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const ensureMaterialsLoaded = async (forceRefresh = false) => {
+    if (!firebaseUser) return;
+    try {
+      const mats = await fetchMaterials(false, forceRefresh).catch(() => []);
+      setMaterials(mats);
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const ensureBookmarksLoaded = async (forceRefresh = false) => {
+    if (!firebaseUser) return;
+    try {
+      const [bms, mbms] = await Promise.all([
+        fetchUserBookmarks(firebaseUser.uid, forceRefresh).catch(() => []),
+        fetchMaterialBookmarks(firebaseUser.uid, forceRefresh).catch(() => []),
+      ]);
+      setBookmarks(bms);
+      setMaterialBookmarks(mbms);
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const refreshSharedData = async () => {
+    await Promise.all([
+      loadCoreSharedData(true),
+      ensureQuestionsLoaded(true),
+      ensureMaterialsLoaded(true),
+    ]);
+  };
+
   useEffect(() => {
     if (!authReady) return;
-    refreshSharedData();
-  }, [authReady, firebaseUser]);
+    loadCoreSharedData(false);
+  }, [authReady, firebaseUser?.uid]);
 
-  // Load personal quiz attempts and bookmarks from Firestore when authenticated
+  // Load personal quiz attempts lazily (cached 3m) when authenticated
   useEffect(() => {
     if (!firebaseUser) {
       setRecentAttempts(getStoredAttempts());
       setBookmarks([]);
       setMaterialBookmarks([]);
       setFirestoreNotifications([]);
-      setJoinedCommunitiesCount(0);
-      setPublicProfiles([]);
       return;
     }
     fetchUserAttempts(firebaseUser.uid)
@@ -272,27 +306,35 @@ export function App() {
       .catch(() => {
         // Keep current list on transient error
       });
-    fetchUserBookmarks(firebaseUser.uid)
-      .then((bms) => {
-        setBookmarks(bms);
-      })
-      .catch(() => {
-        // Non-fatal
-      });
-    fetchMaterialBookmarks(firebaseUser.uid)
-      .then(setMaterialBookmarks)
+  }, [firebaseUser?.uid]);
+
+  // Lazily load heavy question banks, materials & bookmarks only for tabs/modals that need them
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const needsQuestions =
+      searchModalOpen ||
+      ["quiz-engine", "past-questions", "course-library", "challenges", "explore", "question-generator"].includes(currentTab);
+    const needsMaterials = ["course-library", "explore"].includes(currentTab);
+    const needsBookmarks = ["quiz-engine", "past-questions", "course-library"].includes(currentTab);
+
+    if (needsQuestions) {
+      ensureQuestionsLoaded(false);
+    }
+    if (needsMaterials) {
+      ensureMaterialsLoaded(false);
+    }
+    if (needsBookmarks) {
+      ensureBookmarksLoaded(false);
+    }
+  }, [authReady, firebaseUser?.uid, currentTab, searchModalOpen]);
+
+  // Lazy one-time cached notifications fetch when opening Notifications modal (replaces persistent onSnapshot)
+  useEffect(() => {
+    if (!notificationsModalOpen || !firebaseUser) return;
+    fetchUserNotifications(firebaseUser.uid)
+      .then(setFirestoreNotifications)
       .catch(() => {});
-    fetchCommunityMemberships(firebaseUser.uid)
-      .then((list) => setJoinedCommunitiesCount(list.length))
-      .catch(() => {});
-    fetchPublicProfiles()
-      .then((list) => setPublicProfiles(list))
-      .catch(() => {});
-    const unsubNotifs = subscribeUserNotifications(firebaseUser.uid, setFirestoreNotifications);
-    return () => {
-      unsubNotifs();
-    };
-  }, [firebaseUser]);
+  }, [notificationsModalOpen, firebaseUser?.uid]);
 
   const handleOpenCbtQuiz = (
     subject?: string,
@@ -338,7 +380,7 @@ export function App() {
     if (existing) {
       setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
       if (firebaseUser) {
-        await deleteBookmark(existing.id).catch(() => {});
+        await deleteBookmark(existing.id, firebaseUser.uid).catch(() => {});
       }
       return;
     }
@@ -366,7 +408,7 @@ export function App() {
   const handleRemoveBookmark = async (bookmarkId: string) => {
     setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
     if (firebaseUser) {
-      await deleteBookmark(bookmarkId).catch(() => {});
+      await deleteBookmark(bookmarkId, firebaseUser.uid).catch(() => {});
     }
   };
 
@@ -378,7 +420,7 @@ export function App() {
     const existing = materialBookmarks.find((b) => b.materialId === mat.id);
     if (existing) {
       setMaterialBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
-      await deleteMaterialBookmark(existing.id).catch(() => {});
+      await deleteMaterialBookmark(existing.id, firebaseUser.uid).catch(() => {});
       return;
     }
     const bm: MaterialBookmark = {
@@ -557,14 +599,6 @@ export function App() {
               />
             )}
 
-            {currentTab === "community" && (
-              <MediqCommunity
-                courses={courses}
-                platformConfig={platformConfig}
-                onOpenAuth={() => setAuthModalOpen(true)}
-              />
-            )}
-
             {currentTab === "explore" && (
               <MediqExplore
                 questions={bankQuestions}
@@ -670,7 +704,6 @@ export function App() {
                 recentAttempts={recentAttempts}
                 jambConfig={jambConfig}
                 announcements={announcements}
-                joinedCommunitiesCount={joinedCommunitiesCount}
                 isSignedIn={Boolean(firebaseUser)}
                 onStartQuiz={handleOpenCbtQuiz}
                 onPracticeTopic={handleStartQuizWithTopic}
@@ -700,14 +733,6 @@ export function App() {
 
             {currentTab === "notes-resources" && (
               <NotesAndResources onOpenAuth={() => setAuthModalOpen(true)} />
-            )}
-
-            {currentTab === "study-groups" && (
-              <StudyGroups
-                courses={courses}
-                publicProfiles={publicProfiles}
-                onOpenAuth={() => setAuthModalOpen(true)}
-              />
             )}
 
             {currentTab === "practitioner-dashboard" && (
@@ -771,23 +796,26 @@ export function App() {
         notifications={mergedNotifications}
         onMarkAllAsRead={() => {
           setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-          firestoreNotifications
-            .filter((n) => !n.read)
-            .forEach((n) => markNotificationRead(n.id).catch(() => {}));
+          const unreadRemoteIds = firestoreNotifications.filter((n) => !n.read).map((n) => n.id);
+          if (unreadRemoteIds.length > 0 && firebaseUser) {
+            batchMarkNotificationsRead(unreadRemoteIds, firebaseUser.uid).catch(() => {});
+          }
           setFirestoreNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
         }}
         onDeleteNotification={(id) => {
           if (firestoreNotifications.some((n) => n.id === id)) {
             setFirestoreNotifications((prev) => prev.filter((n) => n.id !== id));
-            deleteUserNotification(id).catch(() => {});
+            deleteUserNotification(id, firebaseUser?.uid).catch(() => {});
           } else {
             setNotifications((prev) => prev.filter((n) => n.id !== id));
           }
         }}
         onClearRead={() => {
-          const readRemote = firestoreNotifications.filter((n) => n.read);
+          const readRemoteIds = firestoreNotifications.filter((n) => n.read).map((n) => n.id);
           setFirestoreNotifications((prev) => prev.filter((n) => !n.read));
-          readRemote.forEach((n) => deleteUserNotification(n.id).catch(() => {}));
+          if (readRemoteIds.length > 0 && firebaseUser) {
+            batchDeleteNotifications(readRemoteIds, firebaseUser.uid).catch(() => {});
+          }
           setNotifications((prev) => prev.filter((n) => !n.read));
         }}
       />

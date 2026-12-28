@@ -218,7 +218,7 @@ export const SmartFlashcards: React.FC<SmartFlashcardsProps> = ({
             updatedAt: new Date().toISOString(),
           };
           if (firebaseUser) {
-            await updateFlashcard(editingCardId, updatedCard);
+            await updateFlashcard(editingCardId, updatedCard, firebaseUser.uid);
           }
           setCards((prev) => prev.map((c) => (c.id === editingCardId ? updatedCard : c)));
           flashNotice("Flashcard updated successfully.");
@@ -265,7 +265,7 @@ export const SmartFlashcards: React.FC<SmartFlashcardsProps> = ({
     const nextPublic = !card.isPublic;
     try {
       if (firebaseUser) {
-        await updateFlashcard(card.id, { isPublic: nextPublic });
+        await updateFlashcard(card.id, { isPublic: nextPublic }, firebaseUser.uid);
       }
       setCards((prev) => prev.map((c) => (c.id === card.id ? { ...c, isPublic: nextPublic } : c)));
       flashNotice(nextPublic ? "Card is now shared with peers." : "Card set back to private.");
@@ -377,7 +377,7 @@ export const SmartFlashcards: React.FC<SmartFlashcardsProps> = ({
     try {
       const updated = applySm2(activeCard, quality);
       if (firebaseUser) {
-        await updateFlashcard(updated.id, updated);
+        await updateFlashcard(updated.id, updated, firebaseUser.uid);
       }
       setCards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       setFlipped(false);
@@ -389,7 +389,7 @@ export const SmartFlashcards: React.FC<SmartFlashcardsProps> = ({
 
   const handleDelete = async (id: string) => {
     try {
-      if (firebaseUser) await deleteFlashcard(id);
+      if (firebaseUser) await deleteFlashcard(id, firebaseUser.uid);
       setCards((prev) => prev.filter((c) => c.id !== id));
       setConfirmDeleteId(null);
       setFlipped(false);

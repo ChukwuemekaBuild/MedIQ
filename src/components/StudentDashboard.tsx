@@ -1,7 +1,6 @@
 import React, { useMemo } from "react";
 import { Announcement, UserProfile, QuizAttempt, JambConfig } from "../types";
 import { JambDashboard } from "./JambDashboard";
-import { WhatsAppChannelButton } from "./WhatsAppChannelButton";
 import {
   ArrowRight,
   BookOpen,
@@ -9,13 +8,13 @@ import {
   Calendar,
   ClipboardCheck,
   Cloud,
+  FileText,
   Flame,
   GraduationCap,
   Layers,
   Megaphone,
   TrendingUp,
   Trophy,
-  Users,
 } from "lucide-react";
 import {
   AreaChart,
@@ -32,7 +31,6 @@ interface StudentDashboardProps {
   recentAttempts: QuizAttempt[];
   jambConfig?: JambConfig;
   announcements?: Announcement[];
-  joinedCommunitiesCount?: number;
   isSignedIn?: boolean;
   onStartQuiz: (subject?: string, topic?: string, bankScope?: "course" | "english") => void;
   onPracticeTopic: (subject: string, topic: string) => void;
@@ -46,7 +44,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   recentAttempts,
   jambConfig,
   announcements = [],
-  joinedCommunitiesCount = 0,
   isSignedIn = false,
   onStartQuiz,
   onPracticeTopic,
@@ -94,7 +91,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         recentAttempts={recentAttempts}
         jambConfig={jambConfig}
         announcements={announcements}
-        joinedCommunitiesCount={joinedCommunitiesCount}
         isSignedIn={isSignedIn}
         onStartCbt={(sub) => onStartQuiz(sub)}
         onPracticeTopic={onPracticeTopic}
@@ -198,13 +194,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       tone: "text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/60",
     },
     {
-      id: "community",
+      id: "notes-resources",
       order: 9,
-      label: "9. Community",
-      desc: isSignedIn
-        ? `${joinedCommunitiesCount} joined course${joinedCommunitiesCount === 1 ? "" : "s"} · Group chats, sessions & peer tutoring`
-        : "Community feed, group chats, study groups, sessions & peer tutoring.",
-      icon: Users,
+      label: "9. Notes & Resources",
+      desc: "Saved AI explanations, study notes, bookmarked materials & curated references.",
+      icon: FileText,
       primary: false,
       tone: "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60",
     },
@@ -285,7 +279,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
               <span>Past Questions</span>
             </button>
-            <WhatsAppChannelButton variant="button" />
           </div>
         </section>
 

@@ -27,20 +27,19 @@ import {
   deleteChallenge,
   deleteResource,
   fetchAdminChallengeSubmissions,
-  fetchAdminDiscussionsCount,
   fetchAdminQuizAttempts,
-  fetchAdminStudyGroupsCount,
   fetchAiProviderConfig,
   fetchAiUsageLogs,
-  fetchAllUsersForAdmin,
   fetchAuditLogs,
   fetchBankQuestions,
   fetchChallenges,
+  fetchCollectionCount,
   fetchCourses,
   fetchEnglishQuestions,
   fetchMaterials,
   fetchResources,
   fetchUploadHistory,
+  fetchUsersPage,
   logAdminAction,
   makeDocId,
   saveAiProviderConfig,
@@ -55,9 +54,10 @@ import { CourseManagementPanel } from "./admin/CourseManagementPanel";
 import { EnglishQuestionBankPanel } from "./admin/EnglishQuestionBankPanel";
 import { MaterialsManagementPanel } from "./admin/MaterialsManagementPanel";
 import { BulkQuestionImportPanel } from "./admin/BulkQuestionImportPanel";
-import { ModerationPanel } from "./admin/ModerationPanel";
+import { AnnouncementsPoliciesPanel } from "./admin/AnnouncementsPoliciesPanel";
 import { AiProviderManagementPanel } from "./admin/AiProviderManagementPanel";
 import { QuestionQualityControlPanel } from "./admin/QuestionQualityControlPanel";
+import { FirebaseUsagePanel } from "./admin/FirebaseUsagePanel";
 import {
   Activity,
   AlertCircle,
@@ -70,6 +70,7 @@ import {
   ClipboardCheck,
   CopyCheck,
   Cpu,
+  Database,
   Edit,
   Eye,
   FileText,
@@ -120,8 +121,9 @@ type AdminSection =
   | "materials"
   | "students"
   | "exams"
-  | "moderation"
+  | "announcements"
   | "analytics"
+  | "firebase-usage"
   | "ai-content"
   | "ai-providers"
   | "settings";
@@ -137,7 +139,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onQuestionsUpdated,
 }) => {
   const { firebaseUser, isAdmin, isSuperAdmin, isModerator, authReady } = useFirebase();
-  const [section, setSection] = useState<AdminSection>(isAdmin ? "overview" : "moderation");
+  const [section, setSection] = useState<AdminSection>(isAdmin ? "overview" : "announcements");
   const [loading, setLoading] = useState(false);
 
   // Feedback banner
@@ -149,7 +151,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  // Persistent Firestore Data
+  // Lazy-loaded Firestore Data (per-section to minimise Firebase reads)
+  const loadedDatasetsRef = useRef<Set<string>>(new Set());
   const [courses, setCourses] = useState<AcademicCourse[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [englishQuestions, setEnglishQuestions] = useState<EnglishQuestion[]>([]);
@@ -158,16 +161,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [resources, setResources] = useState<AcademicResource[]>([]);
   const [challenges, setChallenges] = useState<ChallengeRecord[]>([]);
   const [allUsers, setAllUsers] = useState<any[]>([]);
+  const [usersCursor, setUsersCursor] = useState<any>(null);
+  const [hasMoreUsers, setHasMoreUsers] = useState(false);
+  const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [usageLogs, setUsageLogs] = useState<any[]>([]);
   const [adminQuizAttempts, setAdminQuizAttempts] = useState<any[]>([]);
   const [adminChallengeSubs, setAdminChallengeSubs] = useState<any[]>([]);
-  const [groupsCount, setGroupsCount] = useState<number>(0);
-  const [discussionsCount, setDiscussionsCount] = useState<number>(0);
+  const [overviewCounts, setOverviewCounts] = useState<{
+    questions?: number;
+    english?: number;
+    materials?: number;
+    users?: number;
+    imports?: number;
+  }>({});
   const [storageStats, setStorageStats] = useState<{
     materials: { fileCount: number; totalBytes: number };
     studentUploads: { fileCount: number; totalBytes: number };
-    sharedUploads: { fileCount: number; totalBytes: number };
     totalFiles: number;
     totalBytes: number;
     totalMB: number;
@@ -333,77 +343,228 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const loadAdminData = async () => {
+  const loadStorageStats = async () => {
+    if (!firebaseUser || !isAdmin) return;
+    try {
+      const tok = await firebaseUser.getIdToken();
+      const r = await fetch("/api/admin/storage-stats", {
+        headers: { Authorization: `Bearer ${tok}` },
+      });
+      const json = await r.json();
+      if (json?.success && json?.storage) setStorageStats(json.storage);
+    } catch {
+      // ignore transient storage stat errors
+    }
+  };
+
+  const loadMoreUsers = async () => {
+    if (!firebaseUser || !isAdmin || !hasMoreUsers || loadingMoreUsers) return;
+    setLoadingMoreUsers(true);
+    try {
+      const page = await fetchUsersPage({ pageSize: 50, cursor: usersCursor });
+      setAllUsers((prev) => {
+        const seen = new Set(prev.map((u) => u.id));
+        return [...prev, ...page.items.filter((u) => !seen.has(u.id))];
+      });
+      setUsersCursor(page.lastDoc);
+      setHasMoreUsers(page.hasMore);
+    } catch (err: any) {
+      flash("err", err?.message || "Failed to load more users.");
+    } finally {
+      setLoadingMoreUsers(false);
+    }
+  };
+
+  // Lazy per-section Firestore loader: only reads datasets required by the active tab.
+  const loadSectionData = async (targetSection: AdminSection, forceRefresh = false) => {
     if (!firebaseUser || (!isAdmin && !isModerator)) return;
+    const loaded = loadedDatasetsRef.current;
+    const need = (key: string) => forceRefresh || !loaded.has(key);
+
+    if (!isAdmin && isModerator) {
+      if (need("courses")) {
+        setLoading(true);
+        try {
+          const dbCourses = await fetchCourses(forceRefresh).catch(() => []);
+          setCourses(dbCourses);
+          loaded.add("courses");
+        } finally {
+          setLoading(false);
+        }
+      }
+      if (section !== "announcements") setSection("announcements");
+      return;
+    }
+
+    const tasks: Promise<void>[] = [];
+
+    if (need("courses")) {
+      tasks.push(
+        fetchCourses(forceRefresh)
+          .then((dbCourses) => {
+            setCourses(dbCourses);
+            if (dbCourses.length > 0 && !fCourseId) setFCourseId(dbCourses[0].id);
+            loaded.add("courses");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (targetSection === "overview" && need("overviewCounts")) {
+      tasks.push(
+        Promise.all([
+          fetchCollectionCount("questions"),
+          fetchCollectionCount("englishQuestions"),
+          fetchCollectionCount("materials"),
+          fetchCollectionCount("users"),
+          fetchCollectionCount("uploadHistory"),
+        ])
+          .then(([qCnt, eCnt, mCnt, uCnt, hCnt]) => {
+            setOverviewCounts({
+              questions: qCnt,
+              english: eCnt,
+              materials: mCnt,
+              users: uCnt,
+              imports: hCnt,
+            });
+            loaded.add("overviewCounts");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (
+      ["questions", "quality-control", "ai-content", "analytics"].includes(targetSection) &&
+      need("questions")
+    ) {
+      tasks.push(
+        fetchBankQuestions(forceRefresh, 2500)
+          .then((dbQs) => {
+            setQuestions(dbQs);
+            setOverviewCounts((prev) => ({ ...prev, questions: dbQs.length }));
+            loaded.add("questions");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (
+      ["english", "quality-control", "analytics"].includes(targetSection) &&
+      need("english")
+    ) {
+      tasks.push(
+        fetchEnglishQuestions(forceRefresh, 2000)
+          .then((dbEng) => {
+            setEnglishQuestions(dbEng);
+            setOverviewCounts((prev) => ({ ...prev, english: dbEng.length }));
+            loaded.add("english");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (targetSection === "materials" && need("materials")) {
+      tasks.push(
+        fetchMaterials(forceRefresh)
+          .then((dbMats) => {
+            setMaterials(dbMats);
+            setOverviewCounts((prev) => ({ ...prev, materials: dbMats.length }));
+            loaded.add("materials");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (
+      ["questions", "english", "materials"].includes(targetSection) &&
+      need("history")
+    ) {
+      tasks.push(
+        fetchUploadHistory(undefined, forceRefresh)
+          .then((dbHist) => {
+            setUploadHistory(dbHist);
+            loaded.add("history");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (targetSection === "students" && need("users")) {
+      tasks.push(
+        fetchUsersPage({ pageSize: 50, cursor: null })
+          .then((page) => {
+            setAllUsers(page.items);
+            setUsersCursor(page.lastDoc);
+            setHasMoreUsers(page.hasMore);
+            loaded.add("users");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (targetSection === "students" && need("audit")) {
+      tasks.push(
+        fetchAuditLogs(forceRefresh)
+          .then((dbAudit) => {
+            setAuditLogs(dbAudit);
+            loaded.add("audit");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (targetSection === "exams" && need("exams")) {
+      tasks.push(
+        Promise.all([fetchResources(forceRefresh), fetchChallenges(forceRefresh)])
+          .then(([dbRes, dbCh]) => {
+            setResources(dbRes);
+            setChallenges(dbCh);
+            loaded.add("exams");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (targetSection === "analytics" && need("analytics")) {
+      tasks.push(
+        Promise.all([
+          fetchAiUsageLogs(forceRefresh),
+          fetchAdminQuizAttempts(100, forceRefresh),
+          fetchAdminChallengeSubmissions(100, forceRefresh),
+        ])
+          .then(([dbUsage, dbAttempts, dbChallengeSubs]) => {
+            setUsageLogs(dbUsage);
+            setAdminQuizAttempts(dbAttempts);
+            setAdminChallengeSubs(dbChallengeSubs);
+            loaded.add("analytics");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (["analytics", "firebase-usage"].includes(targetSection) && need("storage")) {
+      tasks.push(
+        loadStorageStats().then(() => {
+          loaded.add("storage");
+        })
+      );
+    }
+
+    if (["ai-providers", "settings"].includes(targetSection) && need("aiCfg")) {
+      tasks.push(
+        fetchAiProviderConfig()
+          .then((dbCfg) => {
+            if (dbCfg) setAiCfg(dbCfg);
+            loaded.add("aiCfg");
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (tasks.length === 0) return;
     setLoading(true);
     try {
-      if (!isAdmin && isModerator) {
-        const dbCourses = await fetchCourses(true).catch(() => []);
-        setCourses(dbCourses);
-        setSection("moderation");
-        return;
-      }
-      const [
-        dbCourses,
-        dbQs,
-        dbEng,
-        dbMats,
-        dbHist,
-        dbRes,
-        dbCh,
-        dbCfg,
-        dbUsers,
-        dbAudit,
-        dbUsage,
-        dbAttempts,
-        dbChallengeSubs,
-        dbGroupsCnt,
-        dbDiscCnt,
-      ] = await Promise.all([
-        fetchCourses(true).catch(() => []),
-        fetchBankQuestions(true, 10000).catch(() => []),
-        fetchEnglishQuestions(true, 5000).catch(() => []),
-        fetchMaterials(true).catch(() => []),
-        fetchUploadHistory().catch(() => []),
-        fetchResources().catch(() => []),
-        fetchChallenges(true).catch(() => []),
-        fetchAiProviderConfig().catch(() => null),
-        fetchAllUsersForAdmin().catch(() => []),
-        fetchAuditLogs().catch(() => []),
-        fetchAiUsageLogs().catch(() => []),
-        fetchAdminQuizAttempts(200).catch(() => []),
-        fetchAdminChallengeSubmissions(200).catch(() => []),
-        fetchAdminStudyGroupsCount().catch(() => 0),
-        fetchAdminDiscussionsCount().catch(() => 0),
-      ]);
-      setCourses(dbCourses);
-      if (dbCourses.length > 0 && !fCourseId) setFCourseId(dbCourses[0].id);
-      setQuestions(dbQs);
-      setEnglishQuestions(dbEng);
-      setMaterials(dbMats);
-      setUploadHistory(dbHist);
-      setResources(dbRes);
-      setChallenges(dbCh);
-      if (dbCfg) setAiCfg(dbCfg);
-      setAllUsers(dbUsers);
-      setAuditLogs(dbAudit);
-      setUsageLogs(dbUsage);
-      setAdminQuizAttempts(dbAttempts);
-      setAdminChallengeSubs(dbChallengeSubs);
-      setGroupsCount(dbGroupsCnt);
-      setDiscussionsCount(dbDiscCnt);
-      firebaseUser
-        .getIdToken()
-        .then((tok) =>
-          fetch("/api/admin/storage-stats", {
-            headers: { Authorization: `Bearer ${tok}` },
-          })
-        )
-        .then((r) => r.json())
-        .then((json) => {
-          if (json?.success && json?.storage) setStorageStats(json.storage);
-        })
-        .catch(() => {});
+      await Promise.all(tasks);
     } catch (err: any) {
       flash("err", err?.message || "Failed to load admin records.");
     } finally {
@@ -416,14 +577,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (firebaseUser && isAdmin) {
+    if (firebaseUser && isAdmin && ["analytics", "ai-providers", "settings"].includes(section)) {
       loadServerAiUsage();
     }
   }, [firebaseUser, isAdmin, section]);
 
   useEffect(() => {
-    loadAdminData();
-  }, [firebaseUser, isAdmin, isModerator]);
+    loadSectionData(section, false);
+  }, [firebaseUser, isAdmin, isModerator, section]);
 
   // Strict RBAC gate
   if (authReady && !isAdmin && !isModerator) {
@@ -871,18 +1032,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       .slice(0, 12);
   }, [courses, questions, englishQuestions]);
 
-  // Navigation strictly scoped by role (Admin sees all; Moderator sees Moderation & Announcements only)
+  // Navigation strictly scoped by role (Admin sees all; Moderator sees Announcements & Policies only)
   const ALL_NAV_ITEMS: { id: AdminSection; label: string; icon: React.ReactNode; badge?: number; adminOnly?: boolean }[] = [
     { id: "overview", label: "Dashboard Overview", icon: <LayoutDashboard className="w-4 h-4" />, adminOnly: true },
-    { id: "courses", label: "Course Management", icon: <GraduationCap className="w-4 h-4" />, badge: courses.length, adminOnly: true },
-    { id: "questions", label: "Question Bank", icon: <ClipboardCheck className="w-4 h-4" />, badge: questions.length, adminOnly: true },
-    { id: "english", label: "English Question Bank", icon: <BookMarked className="w-4 h-4" />, badge: englishQuestions.length, adminOnly: true },
-    { id: "quality-control", label: "Question Bank Quality Control", icon: <CopyCheck className="w-4 h-4" />, badge: semanticDupSummary.pairCount || undefined, adminOnly: true },
-    { id: "materials", label: "Digital Library", icon: <FileText className="w-4 h-4" />, badge: materials.length, adminOnly: true },
-    { id: "students", label: "Student Management", icon: <Users className="w-4 h-4" />, badge: allUsers.length, adminOnly: true },
+    { id: "courses", label: "Course Management", icon: <GraduationCap className="w-4 h-4" />, badge: courses.length || undefined, adminOnly: true },
+    { id: "questions", label: "Question Bank", icon: <ClipboardCheck className="w-4 h-4" />, badge: questions.length || overviewCounts.questions, adminOnly: true },
+    { id: "english", label: "English Question Bank", icon: <BookMarked className="w-4 h-4" />, badge: englishQuestions.length || overviewCounts.english, adminOnly: true },
+    { id: "quality-control", label: "Question Bank Quality Control", icon: <CopyCheck className="w-4 h-4" />, badge: (loadedDatasetsRef.current.has("questions") ? semanticDupSummary.pairCount : 0) || undefined, adminOnly: true },
+    { id: "materials", label: "Digital Library", icon: <FileText className="w-4 h-4" />, badge: materials.length || overviewCounts.materials, adminOnly: true },
+    { id: "students", label: "Student Management", icon: <Users className="w-4 h-4" />, badge: allUsers.length || overviewCounts.users, adminOnly: true },
     { id: "exams", label: "Examination Management", icon: <Award className="w-4 h-4" />, adminOnly: true },
-    { id: "moderation", label: "Moderation & Policies", icon: <ShieldCheck className="w-4 h-4" /> },
+    { id: "announcements", label: "Announcements & Policies", icon: <ShieldCheck className="w-4 h-4" /> },
     { id: "analytics", label: "Performance Analytics", icon: <BarChart3 className="w-4 h-4" />, adminOnly: true },
+    { id: "firebase-usage", label: "Firebase Usage & Cost", icon: <Database className="w-4 h-4" />, adminOnly: true },
     { id: "ai-content", label: "AI Content Management", icon: <BookOpen className="w-4 h-4" />, badge: pendingCount || undefined, adminOnly: true },
     { id: "ai-providers", label: "AI Provider Management", icon: <Cpu className="w-4 h-4" />, adminOnly: true },
     { id: "settings", label: "System Settings", icon: <Settings className="w-4 h-4" />, adminOnly: true },
@@ -905,11 +1067,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               Manage courses, course question banks, independent English questions, persistent materials, students, exams, and AI tools without editing source code.
             </p>
           </div>
-          {loading && (
-            <div className="flex items-center gap-1.5 text-xs text-teal-600 font-semibold">
-              <Loader2 className="w-4 h-4 animate-spin" /> Syncing database...
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            {loading && (
+              <div className="flex items-center gap-1.5 text-xs text-teal-600 font-semibold">
+                <Loader2 className="w-4 h-4 animate-spin" /> Loading section...
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => loadSectionData(section, true)}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 disabled:opacity-50"
+              title="Refresh data for the current admin section only"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh View
+            </button>
+          </div>
         </div>
 
         {banner && (
@@ -973,17 +1146,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                   {[
                     { label: "Active Courses", val: courses.filter((c) => c.isActive).length, sub: `${courses.length} total`, tab: "courses" as AdminSection },
-                    { label: "Course Questions", val: questions.length, sub: `${pendingCount} pending`, tab: "questions" as AdminSection },
-                    { label: "English Questions", val: englishQuestions.length, sub: "Independent bank", tab: "english" as AdminSection },
-                    { label: "Materials", val: materials.length, sub: "Persistent files", tab: "materials" as AdminSection },
-                    { label: "Registered Users", val: allUsers.length, sub: "Accounts", tab: "students" as AdminSection },
+                    { label: "Course Questions", val: loadedDatasetsRef.current.has("questions") ? questions.length : (overviewCounts.questions ?? "—"), sub: loadedDatasetsRef.current.has("questions") ? `${pendingCount} pending` : "Aggregate count", tab: "questions" as AdminSection },
+                    { label: "English Questions", val: loadedDatasetsRef.current.has("english") ? englishQuestions.length : (overviewCounts.english ?? "—"), sub: "Independent bank", tab: "english" as AdminSection },
+                    { label: "Materials", val: loadedDatasetsRef.current.has("materials") ? materials.length : (overviewCounts.materials ?? "—"), sub: "Persistent files", tab: "materials" as AdminSection },
+                    { label: "Registered Users", val: overviewCounts.users ?? (allUsers.length || "—"), sub: "Accounts", tab: "students" as AdminSection },
                     {
-                      label: "Quality Control Pairs",
-                      val: semanticDupSummary.pairCount,
-                      sub: `${semanticDupSummary.clusterCount} clusters · ${duplicateGroups.length} exact`,
+                      label: "Quality Control",
+                      val: loadedDatasetsRef.current.has("questions") ? semanticDupSummary.pairCount : "Run Audit",
+                      sub: loadedDatasetsRef.current.has("questions") ? `${semanticDupSummary.clusterCount} clusters · ${duplicateGroups.length} exact` : "Loads banks on demand",
                       tab: "quality-control" as AdminSection,
                     },
-                    { label: "Bulk Imports", val: uploadHistory.length, sub: "Audit records", tab: "questions" as AdminSection },
+                    { label: "Bulk Imports", val: overviewCounts.imports ?? (uploadHistory.length || "—"), sub: "Audit records", tab: "questions" as AdminSection },
+                    { label: "Firebase Usage", val: "Monitor", sub: "Reads, writes & cache", tab: "firebase-usage" as AdminSection },
                   ].map((kpi) => (
                     <button
                       key={kpi.label}
@@ -1032,6 +1206,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <FileText className="w-4 h-4 text-teal-600" /> Upload Materials
                     </button>
                   </div>
+                  {hasMoreUsers && (
+                    <div className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={loadMoreUsers}
+                        disabled={loadingMoreUsers}
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {loadingMoreUsers && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Load Next 50 Users
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1978,10 +2165,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             )}
 
-            {/* MODERATION, ANNOUNCEMENTS & PLATFORM POLICIES */}
-            {section === "moderation" && (
+            {/* ANNOUNCEMENTS & PLATFORM POLICIES */}
+            {section === "announcements" && (
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
-                <ModerationPanel
+                <AnnouncementsPoliciesPanel
                   courses={courses}
                   isAdmin={isAdmin}
                   onConfigUpdated={onPlatformConfigUpdated}
@@ -1993,12 +2180,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {/* 8. PERFORMANCE ANALYTICS */}
             {section === "analytics" && (
               <div className="space-y-6 text-xs">
-                <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   {[
-                    { label: "Quiz Attempts", value: adminQuizAttempts.length, sub: "recent (cap 200)" },
-                    { label: "Challenge Entries", value: adminChallengeSubs.length, sub: "official (cap 200)" },
-                    { label: "Study Groups", value: groupsCount, sub: "active groups" },
-                    { label: "Discussions", value: discussionsCount, sub: "community threads" },
+                    { label: "Quiz Attempts", value: adminQuizAttempts.length, sub: "recent (cap 100)" },
+                    { label: "Challenge Entries", value: adminChallengeSubs.length, sub: "official (cap 100)" },
                     {
                       label: "Failed AI Ops",
                       value: usageLogs.filter((u) => u.status === "error").length,
@@ -2022,7 +2207,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
 
                 {storageStats && (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <p className="text-[10px] uppercase font-bold text-slate-400">Library Materials</p>
                       <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
@@ -2033,12 +2218,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <p className="text-[10px] uppercase font-bold text-slate-400">Student Uploads</p>
                       <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
                         {storageStats.studentUploads.fileCount} files ({(storageStats.studentUploads.totalBytes / (1024 * 1024)).toFixed(2)} MB)
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase font-bold text-slate-400">Shared Resources</p>
-                      <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                        {storageStats.sharedUploads.fileCount} files ({(storageStats.sharedUploads.totalBytes / (1024 * 1024)).toFixed(2)} MB)
                       </p>
                     </div>
                     <div>
@@ -2133,6 +2312,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   )}
                 </div>
               </div>
+            )}
+
+            {/* 8B. FIREBASE USAGE & COST MONITORING */}
+            {section === "firebase-usage" && (
+              <FirebaseUsagePanel
+                storageStats={storageStats}
+                onRefreshStorage={loadStorageStats}
+              />
             )}
 
             {/* 10. AI PROVIDER MANAGEMENT & SYSTEM SETTINGS */}

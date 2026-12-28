@@ -332,7 +332,7 @@ export const StudyPlannerAndRevision: React.FC<StudyPlannerAndRevisionProps> = (
     setPlans((prev) => prev.filter((p) => p.id !== planId));
     if (firebaseUser && !planId.startsWith("local_")) {
       try {
-        await deleteStudyPlan(planId);
+        await deleteStudyPlan(planId, firebaseUser.uid);
         setStatusMsg("Study plan deleted.");
       } catch (err: any) {
         setErrorMsg(err?.message || "Failed to delete study plan.");

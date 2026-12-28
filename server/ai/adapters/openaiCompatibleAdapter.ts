@@ -10,14 +10,14 @@ import {
   ProviderRequestError,
   extractRetryAfterFromText,
   isRateLimitText,
+  isTimeoutError,
+  isTransientHttpError,
 } from "./base";
 
 const BUILTIN_HOSTS: Record<string, string> = {
   groq: "api.groq.com",
   openrouter: "openrouter.ai",
-  sambanova: "api.sambanova.ai",
   nvidia: "integrate.api.nvidia.com",
-  zai: "api.z.ai",
 };
 
 function buildMessages(request: AiUnifiedRequest): any[] {
@@ -74,12 +74,170 @@ function getProviderHeaders(provider: StoredProviderConfig, apiKey: string): Rec
   return headers;
 }
 
+const GROQ_DEFAULT_SPEC = {
+  contextWindow: 8_192,
+  maxCompletionTokens: 2_048,
+  freeTpmLimit: 6_000,
+  defaultMaxTokens: 1_024,
+  maxCeiling: 1_500,
+  minStructuredTokens: 450,
+};
+
+interface GroqModelSpec {
+  contextWindow: number;
+  maxCompletionTokens: number;
+  freeTpmLimit: number;
+  defaultMaxTokens: number;
+  maxCeiling: number;
+  minStructuredTokens: number;
+}
+
+const GROQ_MODEL_SPECS: Record<string, GroqModelSpec> = {
+  "qwen/qwen3.8-27b": {
+    contextWindow: 131_072,
+    maxCompletionTokens: 16_384,
+    freeTpmLimit: 8_000,
+    defaultMaxTokens: 900,
+    maxCeiling: 950,
+    minStructuredTokens: 420,
+  },
+  "openai/gpt-oss-20b": {
+    contextWindow: 131_072,
+    maxCompletionTokens: 65_536,
+    freeTpmLimit: 8_000,
+    defaultMaxTokens: 1_200,
+    maxCeiling: 1_500,
+    minStructuredTokens: 550,
+  },
+  "openai/gpt-oss-120b": {
+    contextWindow: 131_072,
+    maxCompletionTokens: 65_536,
+    freeTpmLimit: 8_000,
+    defaultMaxTokens: 1_200,
+    maxCeiling: 1_500,
+    minStructuredTokens: 550,
+  },
+};
+
+interface TokenBudgetState {
+  limitTokens: number;
+  remainingTokens: number;
+  resetAt: number;
+}
+
+const providerTokenBudgets = new Map<string, TokenBudgetState>();
+
+function parseShortResetDurationMs(raw: string | null | undefined): number {
+  if (!raw) return 60_000;
+  let ms = 0;
+  const h = raw.match(/(\d+(?:\.\d+)?)h/i);
+  const m = raw.match(/(\d+(?:\.\d+)?)m(?!s)/i);
+  const msPart = raw.match(/(\d+(?:\.\d+)?)ms/i);
+  const s = raw.match(/(\d+(?:\.\d+)?)s/i);
+  if (h) ms += parseFloat(h[1]) * 3_600_000;
+  if (m) ms += parseFloat(m[1]) * 60_000;
+  if (msPart) ms += parseFloat(msPart[1]);
+  if (s) ms += parseFloat(s[1]) * 1_000;
+  if (ms <= 0 && /^\d+$/.test(raw.trim())) ms = Number(raw.trim()) * 1_000;
+  return ms > 0 ? Math.min(ms, 120_000) : 60_000;
+}
+
+function recordTokenBudgetHeaders(providerId: string, headers: Headers) {
+  const limitRaw = headers.get("x-ratelimit-limit-tokens");
+  const remRaw = headers.get("x-ratelimit-remaining-tokens");
+  const resetRaw = headers.get("x-ratelimit-reset-tokens");
+  const limitTokens = Number(limitRaw);
+  const remainingTokens = Number(remRaw);
+  if (Number.isFinite(limitTokens) && limitTokens > 0 && Number.isFinite(remainingTokens) && remainingTokens >= 0) {
+    providerTokenBudgets.set(providerId, {
+      limitTokens,
+      remainingTokens,
+      resetAt: Date.now() + parseShortResetDurationMs(resetRaw),
+    });
+  }
+}
+
+export function clearProviderTokenBudget(providerId?: string) {
+  if (!providerId) providerTokenBudgets.clear();
+  else providerTokenBudgets.delete(providerId);
+}
+
+function estimateMessagesPromptTokens(messages: any[]): number {
+  let chars = 0;
+  for (const m of messages) {
+    if (typeof m?.content === "string") {
+      chars += m.content.length;
+    } else if (Array.isArray(m?.content)) {
+      for (const part of m.content) {
+        if (typeof part?.text === "string") chars += part.text.length;
+        else if (part?.type === "image_url") chars += 1_200;
+      }
+    }
+  }
+  return Math.ceil(chars / 3.2) + messages.length * 8 + 32;
+}
+
+function resolveGroqMaxTokens(params: {
+  model: string;
+  messages: any[];
+  requestedMaxTokens?: number;
+  isStructuredJson: boolean;
+}): { ok: true; maxTokens: number } | { ok: false; retryAfter: string; reason: string } {
+  const spec = GROQ_MODEL_SPECS[params.model] || GROQ_DEFAULT_SPEC;
+  const estimatedPromptTokens = estimateMessagesPromptTokens(params.messages);
+  const contextHeadroom = spec.contextWindow - estimatedPromptTokens - 128;
+
+  if (contextHeadroom < 64) {
+    return {
+      ok: false,
+      retryAfter: "5s",
+      reason: `Prompt (~${estimatedPromptTokens} tokens) exceeds safe context headroom for Groq (${params.model}).`,
+    };
+  }
+
+  const now = Date.now();
+  const tracked = providerTokenBudgets.get("groq");
+  const effectiveTpmLimit = tracked && tracked.limitTokens > 0 ? Math.min(spec.freeTpmLimit, tracked.limitTokens) : spec.freeTpmLimit;
+  const remainingWindowTokens =
+    tracked && tracked.resetAt > now ? tracked.remainingTokens : effectiveTpmLimit;
+  const tpmHeadroom = remainingWindowTokens - estimatedPromptTokens - 120;
+
+  const requested =
+    params.requestedMaxTokens && params.requestedMaxTokens > 0
+      ? Math.round(params.requestedMaxTokens)
+      : spec.defaultMaxTokens;
+  const desired = Math.min(requested, spec.maxCeiling, spec.maxCompletionTokens);
+  const minRequired = params.isStructuredJson
+    ? Math.min(desired, spec.minStructuredTokens)
+    : Math.min(desired, 64);
+
+  if (tpmHeadroom < minRequired) {
+    const resetWaitSec =
+      tracked && tracked.resetAt > now ? Math.max(2, Math.ceil((tracked.resetAt - now) / 1000)) : 20;
+    return {
+      ok: false,
+      retryAfter: `${resetWaitSec}s`,
+      reason: `Groq (${params.model}) free-tier token headroom (${Math.max(0, tpmHeadroom)} tokens left after ~${estimatedPromptTokens} prompt tokens) is below the ${minRequired} tokens required.`,
+    };
+  }
+
+  const safeTokens = Math.max(minRequired, Math.min(desired, contextHeadroom, tpmHeadroom));
+  return { ok: true, maxTokens: safeTokens };
+}
+
 export async function safeFetchJson(
   url: string,
   init: RequestInit,
   timeoutMs: number,
   allowBuiltInHost?: string
-): Promise<{ status: number; ok: boolean; json: any; rawText: string; retryAfter?: string }> {
+): Promise<{
+  status: number;
+  ok: boolean;
+  json: any;
+  rawText: string;
+  retryAfter?: string;
+  headers: Headers;
+}> {
   const check = await validateSafeEndpointUrl(url, allowBuiltInHost);
   if (!check.ok || !check.normalizedUrl) {
     throw new Error(check.error || "Endpoint URL blocked by security policy.");
@@ -98,7 +256,8 @@ export async function safeFetchJson(
       throw new Error(`Provider endpoint redirected unexpectedly (HTTP ${resp.status}).`);
     }
 
-    const retryAfter = resp.headers.get("retry-after") || undefined;
+    const retryAfter =
+      resp.headers.get("retry-after") || resp.headers.get("x-ratelimit-reset-tokens") || undefined;
     const rawText = await resp.text();
     if (rawText.length > 8 * 1024 * 1024) {
       throw new Error("Provider response exceeded maximum allowed size.");
@@ -109,7 +268,7 @@ export async function safeFetchJson(
     } catch {
       json = null;
     }
-    return { status: resp.status, ok: resp.ok, json, rawText, retryAfter };
+    return { status: resp.status, ok: resp.ok, json, rawText, retryAfter, headers: resp.headers };
   } finally {
     clearTimeout(timer);
   }
@@ -154,20 +313,49 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
       });
     }
 
+    const messages = buildMessages(request);
     const body: Record<string, any> = {
       model: request.model,
-      messages: buildMessages(request),
+      messages,
     };
 
     if (request.temperature !== undefined || provider.requestSettings.temperature !== undefined) {
       body.temperature = request.temperature ?? provider.requestSettings.temperature;
     }
-    if (request.maxTokens || provider.requestSettings.maxTokens) {
+
+    if (provider.id === "groq") {
+      const tokenCheck = resolveGroqMaxTokens({
+        model: request.model,
+        messages,
+        requestedMaxTokens: request.maxTokens ?? provider.requestSettings.maxTokens,
+        isStructuredJson: Boolean(request.jsonSchema?.schema),
+      });
+      if (tokenCheck.ok === false) {
+        throw new ProviderRequestError({
+          message: tokenCheck.reason,
+          status: 429,
+          providerId: provider.id,
+          model: request.model,
+          retryAfter: tokenCheck.retryAfter,
+          isRateLimit: true,
+          isRetryable: false,
+        });
+      }
+      body.max_tokens = tokenCheck.maxTokens;
+    } else if (request.maxTokens || provider.requestSettings.maxTokens) {
       body.max_tokens = request.maxTokens ?? provider.requestSettings.maxTokens;
     }
-    if (request.jsonSchema?.schema && provider.id !== "nvidia") {
+
+    if (
+      request.jsonSchema?.schema &&
+      request.jsonSchema.schema.type !== "array" &&
+      provider.id !== "nvidia"
+    ) {
       body.response_format = { type: "json_object" };
     }
+
+    const attemptTimeoutMs = Math.max(1000, request.timeoutMs || provider.requestSettings.timeoutMs || 16_000);
+    const attemptDeadlineAt = start + attemptTimeoutMs;
 
     try {
       let resp = await safeFetchJson(
@@ -177,15 +365,18 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
           headers: getProviderHeaders(provider, apiKey),
           body: JSON.stringify(body),
         },
-        request.timeoutMs || provider.requestSettings.timeoutMs || 45_000,
+        attemptTimeoutMs,
         getSafeBaseUrlHost(provider)
       );
+      recordTokenBudgetHeaders(provider.id, resp.headers);
 
       // Some free models reject response_format: { type: "json_object" } even when they emit valid JSON via system instructions.
+      const remainingMs = attemptDeadlineAt - Date.now();
       if (
         !resp.ok &&
         resp.status === 400 &&
         body.response_format &&
+        remainingMs > 1500 &&
         /response_format|json_object|json mode|unsupported/i.test(
           String(resp.json?.error?.message || resp.json?.message || resp.rawText || "")
         )
@@ -198,9 +389,10 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
             headers: getProviderHeaders(provider, apiKey),
             body: JSON.stringify(body),
           },
-          request.timeoutMs || provider.requestSettings.timeoutMs || 45_000,
+          remainingMs,
           getSafeBaseUrlHost(provider)
         );
+        recordTokenBudgetHeaders(provider.id, resp.headers);
       }
 
       if (!resp.ok) {
@@ -211,17 +403,19 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
             `HTTP ${resp.status}`,
           apiKey
         );
-        const isRL = isRateLimitText(resp.status, errMsg);
-        const isAuth = resp.status === 401 || resp.status === 403;
+        const timeoutHit = resp.status === 504 || resp.status === 408;
+        const isRL = !timeoutHit && isRateLimitText(resp.status, errMsg);
+        const isAuth = !timeoutHit && (resp.status === 401 || resp.status === 403);
         throw new ProviderRequestError({
           message: `${provider.displayName} (${request.model}): ${errMsg}`,
           status: isRL ? 429 : resp.status,
           providerId: provider.id,
           model: request.model,
-          retryAfter: resp.retryAfter || extractRetryAfterFromText(errMsg),
+          retryAfter: timeoutHit ? undefined : resp.retryAfter || extractRetryAfterFromText(errMsg),
           isRateLimit: isRL,
           isAuthError: isAuth,
-          isRetryable: !isRL && !isAuth && resp.status >= 500,
+          isTimeout: timeoutHit,
+          isRetryable: !timeoutHit && !isRL && !isAuth && isTransientHttpError(resp.status, errMsg),
         });
       }
 
@@ -251,18 +445,21 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
       };
     } catch (err: any) {
       if (err instanceof ProviderRequestError) throw err;
+      const timeoutHit = isTimeoutError(err);
       const msg = redactSecretFromText(
-        err?.name === "AbortError"
-          ? `${provider.displayName} (${request.model}) timed out.`
+        timeoutHit
+          ? `${provider.displayName} (${request.model}) timed out after ${Math.max(1, Math.round(attemptTimeoutMs / 1000))}s.`
           : err?.message || `Failed to call ${provider.displayName}.`,
         apiKey
       );
+      const nonRetryableLocal = /blocked by security policy|redirected unexpectedly|maximum allowed size/i.test(msg);
       throw new ProviderRequestError({
         message: msg,
-        status: err?.name === "AbortError" ? 504 : 502,
+        status: timeoutHit ? 504 : 502,
         providerId: provider.id,
         model: request.model,
-        isRetryable: true,
+        isTimeout: timeoutHit,
+        isRetryable: !timeoutHit && !nonRetryableLocal,
       });
     }
   },

@@ -15,8 +15,8 @@ import {
   GraduationCap,
   Trophy,
   Layers,
+  FileText,
   Brain,
-  Users,
 } from "lucide-react";
 
 interface JambDashboardProps {
@@ -28,7 +28,6 @@ interface JambDashboardProps {
   onNavigate?: (tab: string) => void;
   onOpenAuth?: () => void;
   announcements?: Announcement[];
-  joinedCommunitiesCount?: number;
   isSignedIn?: boolean;
   jambConfig?: JambConfig;
 }
@@ -39,7 +38,6 @@ export const JambDashboard: React.FC<JambDashboardProps> = ({
   onStartCbt,
   onOpenAiAssistant,
   onNavigate,
-  joinedCommunitiesCount = 0,
   isSignedIn = false,
   jambConfig = DEFAULT_JAMB_CONFIG,
 }) => {
@@ -120,7 +118,7 @@ export const JambDashboard: React.FC<JambDashboardProps> = ({
     { id: "analytics", label: "6. Performance Analytics", desc: "Scores, weak topics & exam readiness", icon: TrendingUp, tone: "text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/60" },
     { id: "study-planner", label: "7. Study Planner", desc: "Revision timetables, daily goals & streaks", icon: Calendar, tone: "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60" },
     { id: "ai-tutor", label: "8. AI Tutor", desc: "Step-by-step explanations & voice mode", icon: Brain, tone: "text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/60" },
-    { id: "community", label: "9. Community", desc: isSignedIn ? `${joinedCommunitiesCount} joined · Discussions & study groups` : "Discussions, study groups & peer tutoring", icon: Users, tone: "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60" },
+    { id: "notes-resources", label: "9. Notes & Resources", desc: "Saved AI explanations, personal study notes & reference links", icon: FileText, tone: "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60" },
   ];
 
   return (

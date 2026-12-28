@@ -14,8 +14,6 @@ export interface FreeGuardResult {
   suspendProvider?: boolean;
 }
 
-const KNOWN_PAID_ZAI_PATTERN = /^glm-(?:5|4-plus|4-air|4-long|4-0520|4v-plus|zero)/i;
-
 /**
  * Blocks banned paid-first providers everywhere (ID or display name).
  */
@@ -31,9 +29,6 @@ export function getAllowedEnvironmentsForProvider(
   provider: StoredProviderConfig
 ): AiExecutionEnvironment[] {
   if (provider.freeEligibility.suspendedForPricingRisk) return [];
-  if (provider.providerTier === "deferred" || provider.deferred) {
-    return ["testing"];
-  }
   if (
     provider.providerTier === "dev_testing" ||
     provider.freeEligibility.restrictedToTesting ||
@@ -80,16 +75,7 @@ export function checkFreeModelEligibility(
     };
   }
 
-  // Strictly block deferred providers from production student traffic
-  if (isProd && (provider.providerTier === "deferred" || provider.deferred)) {
-    return {
-      allowed: false,
-      reason: `${provider.displayName} is currently deferred for future activation and cannot serve live student production traffic.`,
-      severity: "warning",
-    };
-  }
-
-  // Block production student traffic on free dev/testing tiers (Cohere, NVIDIA NIM, SambaNova Preview)
+  // Block production student traffic on free dev/testing tiers
   if (
     isProd &&
     (provider.providerTier === "dev_testing" ||
@@ -122,16 +108,6 @@ export function checkFreeModelEligibility(
     }
   }
 
-  if (provider.id === "zai") {
-    if (KNOWN_PAID_ZAI_PATTERN.test(modelId) || !/flash/i.test(modelId)) {
-      return {
-        allowed: false,
-        reason: `Blocked by FREE-ONLY MODE: Z.AI model "${modelId}" is not an explicitly zero-priced Flash variant.`,
-        severity: "critical",
-      };
-    }
-  }
-
   if (provider.id === "cloudflare" && !modelId.startsWith("@cf/")) {
     return {
       allowed: false,
@@ -148,11 +124,6 @@ export function checkFreeModelEligibility(
       reason: `Blocked by FREE-ONLY MODE: Unknown model "${modelId}" on ${provider.displayName} cannot be used until its free status is verified.`,
       severity: "critical",
     };
-  }
-
-  // Local Ollama runs entirely on self-hosted hardware
-  if (provider.id === "ollama" && provider.adapter === "ollama") {
-    return { allowed: true };
   }
 
   // Reject any nonzero or unknown pricing on cloud models
@@ -208,18 +179,12 @@ export function sanitizeIncomingModelForFreeMode(
       error: `OpenRouter models must end with ":free" (or be "openrouter/free") under FREE-ONLY MODE.`,
     };
   }
-  if (providerId === "zai" && (KNOWN_PAID_ZAI_PATTERN.test(id) || !/flash/i.test(id))) {
-    return {
-      ok: false,
-      error: `Z.AI paid models are blocked under FREE-ONLY MODE. Only explicit $0 Flash models are allowed.`,
-    };
-  }
   if (providerId === "cloudflare" && !id.startsWith("@cf/")) {
     return { ok: false, error: `Cloudflare Workers AI model IDs must start with "@cf/".` };
   }
 
-  const inputPer1M = model.pricing?.inputPer1M ?? (providerId === "ollama" ? 0 : null);
-  const outputPer1M = model.pricing?.outputPer1M ?? (providerId === "ollama" ? 0 : null);
+  const inputPer1M = model.pricing?.inputPer1M ?? null;
+  const outputPer1M = model.pricing?.outputPer1M ?? null;
   if ((inputPer1M !== null && inputPer1M > 0) || (outputPer1M !== null && outputPer1M > 0)) {
     return {
       ok: false,
@@ -227,15 +192,13 @@ export function sanitizeIncomingModelForFreeMode(
     };
   }
 
-  const isLocal = providerId === "ollama";
   // Never let arbitrary custom additions self-declare "verified_free" without verification
-  const freeStatus: ModelFreeStatus = isLocal
-    ? "verified_free"
-    : model.freeStatus === "testing_only"
-    ? "testing_only"
-    : model.freeStatus === "verified_free" && model.pricing?.verifiedAt
-    ? "verified_free"
-    : "free_unverified";
+  const freeStatus: ModelFreeStatus =
+    model.freeStatus === "testing_only"
+      ? "testing_only"
+      : model.freeStatus === "verified_free" && model.pricing?.verifiedAt
+      ? "verified_free"
+      : "free_unverified";
 
   return {
     ok: true,
@@ -252,11 +215,11 @@ export function sanitizeIncomingModelForFreeMode(
           : ["text", "json"],
       freeStatus,
       pricing: {
-        inputPer1M: isLocal ? 0 : inputPer1M,
-        outputPer1M: isLocal ? 0 : outputPer1M,
-        freeTierEligible: isLocal ? true : model.pricing?.freeTierEligible !== false,
+        inputPer1M,
+        outputPer1M,
+        freeTierEligible: model.pricing?.freeTierEligible !== false,
         verifiedAt: model.pricing?.verifiedAt,
-        note: model.pricing?.note || (isLocal ? "Local model (₦0 external cost)." : "Awaiting free-pricing verification."),
+        note: model.pricing?.note || "Awaiting free-pricing verification.",
       },
       contextWindow: model.contextWindow,
     },

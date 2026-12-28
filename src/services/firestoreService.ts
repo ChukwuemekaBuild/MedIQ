@@ -1,6 +1,8 @@
 import {
   collection,
   doc,
+  documentId,
+  getCountFromServer,
   getDocs,
   getDoc,
   setDoc,
@@ -10,11 +12,11 @@ import {
   where,
   limit,
   orderBy,
-  onSnapshot,
-  arrayUnion,
-  increment,
+  writeBatch,
+  startAfter,
+  DocumentSnapshot,
 } from "firebase/firestore";
-import { auth, db, handleFirestoreError, OperationType } from "../firebase";
+import { db, handleFirestoreError, OperationType } from "../firebase";
 import {
   TextbookRecord,
   TextbookChunk,
@@ -26,8 +28,6 @@ import {
   StudyPlan,
   StudentNote,
   AcademicResource,
-  StudyGroup,
-  GroupMessage,
   ChallengeRecord,
   ChallengeSubmission,
   AiProviderConfig,
@@ -38,26 +38,30 @@ import {
   LearningMaterial,
   UploadHistoryRecord,
   QuestionBookmark,
-  CommunityAttachment,
-  CommunitySession,
-  SessionRegistration,
-  SessionDiscussionMessage,
-  GroupMembership,
-  GroupAnnouncement,
-  GroupInvitation,
-  ModerationRecord,
-  DirectMessageThread,
-  DirectMessage,
+  MaterialBookmark,
+  StudentUpload,
   AppNotification,
+  Announcement,
+  PlatformConfig,
   PracticeChallengeAttempt,
-  TutorHelpRequest,
   DedupReviewRecord,
   DedupExclusionRecord,
   QuestionBackupSnapshot,
   DedupSettingsRecord,
 } from "../types";
-import { writeBatch, startAfter, DocumentSnapshot } from "firebase/firestore";
 import { buildStarterCourses } from "../data/initialCourses";
+import {
+  cachedFetch,
+  invalidateCacheKey,
+  invalidateCachePrefix,
+  userCacheKey,
+} from "../utils/firebaseCache";
+import {
+  trackCacheHit,
+  trackFirestoreDelete,
+  trackFirestoreRead,
+  trackFirestoreWrite,
+} from "../utils/firebaseUsageTracker";
 
 export const makeDocId = (prefix: string) =>
   `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -71,31 +75,80 @@ function clean<T extends Record<string, any>>(obj: T): T {
   return out as T;
 }
 
+const TTL = {
+  CONFIG: 30 * 60_000, // 30m
+  COURSES: 15 * 60_000, // 15m
+  MATERIALS: 15 * 60_000, // 15m
+  QUESTIONS: 10 * 60_000, // 10m
+  ANNOUNCEMENTS: 10 * 60_000, // 10m
+  CHALLENGES: 10 * 60_000, // 10m
+  USER_DATA: 5 * 60_000, // 5m
+  ATTEMPTS: 3 * 60_000, // 3m
+  LEADERBOARD: 2 * 60_000, // 2m
+  ADMIN_LIST: 3 * 60_000, // 3m
+  NOTIFICATIONS: 2 * 60_000, // 2m
+};
+
+// Generic server-side count helper (1 billed read unit per up to 1,000 index entries)
+export async function fetchCollectionCount(
+  collectionName: string,
+  constraints: any[] = []
+): Promise<number> {
+  try {
+    const q = constraints.length
+      ? query(collection(db, collectionName), ...constraints)
+      : collection(db, collectionName);
+    const snap = await getCountFromServer(q);
+    trackFirestoreRead(collectionName, 1);
+    return snap.data().count;
+  } catch {
+    return 0;
+  }
+}
+
+export function isSafeHttpOrLocalUrl(url?: string): boolean {
+  if (!url || typeof url !== "string") return false;
+  return /^(\/|https?:\/\/)/i.test(url.trim());
+}
+
 // ==========================================
 // TEXTBOOKS
 // ==========================================
-export async function fetchTextbooks(includeAll = false): Promise<TextbookRecord[]> {
-  try {
-    const q = includeAll
-      ? query(collection(db, "textbooks"), limit(50))
-      : query(collection(db, "textbooks"), where("status", "==", "ready"), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "textbooks");
-  }
+export async function fetchTextbooks(includeAll = false, forceRefresh = false): Promise<TextbookRecord[]> {
+  const key = includeAll ? "textbooks:all" : "textbooks:ready";
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = includeAll
+          ? query(collection(db, "textbooks"), limit(50))
+          : query(collection(db, "textbooks"), where("status", "==", "ready"), limit(50));
+        const snap = await getDocs(q);
+        trackFirestoreRead("textbooks", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "textbooks");
+      }
+    },
+    {
+      ttlMs: TTL.MATERIALS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("textbooks", v.length || 1),
+    }
+  );
 }
 
 export async function saveTextbook(record: TextbookRecord, chunks: TextbookChunk[] = []): Promise<void> {
   try {
     const ref = doc(db, "textbooks", record.id);
     const { chapters, ...meta } = record;
-    await setDoc(ref, clean({ ...meta, createdAt: record.createdAt || new Date().toISOString() }));
+    const batch = writeBatch(db);
+    batch.set(ref, clean({ ...meta, createdAt: record.createdAt || new Date().toISOString() }));
 
-    for (let i = 0; i < chunks.length; i++) {
+    for (let i = 0; i < Math.min(chunks.length, 400); i++) {
       const ch = chunks[i];
       const chunkId = ch.id || `ch_${i}`;
-      await setDoc(
+      batch.set(
         doc(db, "textbooks", record.id, "chunks", chunkId),
         clean({
           chapterTitle: ch.chapterTitle.slice(0, 200),
@@ -106,28 +159,45 @@ export async function saveTextbook(record: TextbookRecord, chunks: TextbookChunk
         })
       );
     }
+    await batch.commit();
+    trackFirestoreWrite("textbooks", 1 + Math.min(chunks.length, 400));
+    invalidateCachePrefix("textbooks:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `textbooks/${record.id}`);
   }
 }
 
-export async function fetchTextbookChunks(textbookId: string): Promise<TextbookChunk[]> {
-  try {
-    const q = query(
-      collection(db, "textbooks", textbookId, "chunks"),
-      orderBy("orderIndex", "asc"),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, `textbooks/${textbookId}/chunks`);
-  }
+export async function fetchTextbookChunks(textbookId: string, forceRefresh = false): Promise<TextbookChunk[]> {
+  const key = `textbooks:chunks:${textbookId}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(
+          collection(db, "textbooks", textbookId, "chunks"),
+          orderBy("orderIndex", "asc"),
+          limit(100)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreRead("textbooks/chunks", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, `textbooks/${textbookId}/chunks`);
+      }
+    },
+    {
+      ttlMs: TTL.MATERIALS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("textbooks/chunks", v.length || 1),
+    }
+  );
 }
 
 export async function updateTextbookStatus(id: string, status: TextbookRecord["status"]) {
   try {
     await updateDoc(doc(db, "textbooks", id), { status, updatedAt: new Date().toISOString() });
+    trackFirestoreWrite("textbooks", 1);
+    invalidateCachePrefix("textbooks:");
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `textbooks/${id}`);
   }
@@ -136,41 +206,59 @@ export async function updateTextbookStatus(id: string, status: TextbookRecord["s
 export async function deleteTextbook(id: string) {
   try {
     await deleteDoc(doc(db, "textbooks", id));
+    trackFirestoreDelete("textbooks", 1);
+    invalidateCachePrefix("textbooks:");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `textbooks/${id}`);
   }
 }
 
 // ==========================================
-// QUESTIONS
+// QUESTIONS (CACHED + PAGINATED)
 // ==========================================
-export async function fetchBankQuestions(includePending = false, maxLimit = 5000): Promise<Question[]> {
-  try {
-    const pageSize = Math.min(500, Math.max(1, maxLimit));
-    const all: Question[] = [];
-    let cursor: DocumentSnapshot | null = null;
-    while (all.length < maxLimit) {
-      const batchLimit = Math.min(pageSize, maxLimit - all.length);
-      const constraints: any[] = [];
-      if (!includePending) {
-        constraints.push(where("reviewStatus", "in", ["approved", "published"]));
+export async function fetchBankQuestions(
+  includePending = false,
+  maxLimit = 2500,
+  forceRefresh = false
+): Promise<Question[]> {
+  const key = `questions:${includePending ? "all" : "pub"}:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const pageSize = Math.min(500, Math.max(1, maxLimit));
+        const all: Question[] = [];
+        let cursor: DocumentSnapshot | null = null;
+        while (all.length < maxLimit) {
+          const batchLimit = Math.min(pageSize, maxLimit - all.length);
+          const constraints: any[] = [];
+          if (!includePending) {
+            constraints.push(where("reviewStatus", "in", ["approved", "published"]));
+          }
+          if (cursor) {
+            constraints.push(startAfter(cursor));
+          }
+          constraints.push(limit(batchLimit));
+          const snap = await getDocs(query(collection(db, "questions"), ...constraints));
+          trackFirestoreRead("questions", snap.docs.length);
+          if (snap.empty) break;
+          for (const d of snap.docs) {
+            all.push({ id: d.id, ...(d.data() as any) });
+          }
+          if (snap.docs.length < batchLimit) break;
+          cursor = snap.docs[snap.docs.length - 1];
+        }
+        return all;
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "questions");
       }
-      if (cursor) {
-        constraints.push(startAfter(cursor));
-      }
-      constraints.push(limit(batchLimit));
-      const snap = await getDocs(query(collection(db, "questions"), ...constraints));
-      if (snap.empty) break;
-      for (const d of snap.docs) {
-        all.push({ id: d.id, ...(d.data() as any) });
-      }
-      if (snap.docs.length < batchLimit) break;
-      cursor = snap.docs[snap.docs.length - 1];
+    },
+    {
+      ttlMs: TTL.QUESTIONS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("questions", v.length || 1),
     }
-    return all;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "questions");
-  }
+  );
 }
 
 export async function fetchBankQuestionsPage(options: {
@@ -188,11 +276,13 @@ export async function fetchBankQuestionsPage(options: {
     if (courseId) {
       constraints.push(where("courseId", "==", courseId));
     }
+    constraints.push(orderBy(documentId()));
     if (cursor) {
       constraints.push(startAfter(cursor));
     }
     constraints.push(limit(pageSize + 1));
     const snap = await getDocs(query(collection(db, "questions"), ...constraints));
+    trackFirestoreRead("questions", snap.docs.length);
     const hasMore = snap.docs.length > pageSize;
     const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
     return {
@@ -250,6 +340,8 @@ export async function saveBankQuestion(question: Question, uid: string): Promise
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("questions", 1);
+    invalidateCachePrefix("questions:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `questions/${question.id}`);
   }
@@ -304,15 +396,19 @@ export async function batchSaveBankQuestions(questions: Question[], uid: string)
     }
     try {
       await batch.commit();
+      trackFirestoreWrite("questions", chunk.length);
     } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, "questions/batch");
     }
   }
+  invalidateCachePrefix("questions:");
 }
 
 export async function deleteBankQuestion(id: string) {
   try {
     await deleteDoc(doc(db, "questions", id));
+    trackFirestoreDelete("questions", 1);
+    invalidateCachePrefix("questions:");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `questions/${id}`);
   }
@@ -321,20 +417,32 @@ export async function deleteBankQuestion(id: string) {
 // ==========================================
 // QUIZ ATTEMPTS & ACTIVE SESSIONS
 // ==========================================
-export async function fetchUserAttempts(uid: string): Promise<QuizAttempt[]> {
-  try {
-    const q = query(
-      collection(db, "quizAttempts"),
-      where("userId", "==", uid),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "quizAttempts");
-  }
+export async function fetchUserAttempts(uid: string, forceRefresh = false): Promise<QuizAttempt[]> {
+  const key = userCacheKey(uid, "attempts");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(
+          collection(db, "quizAttempts"),
+          where("userId", "==", uid),
+          limit(100)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreRead("quizAttempts", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "quizAttempts");
+      }
+    },
+    {
+      ttlMs: TTL.ATTEMPTS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("quizAttempts", v.length || 1),
+    }
+  );
 }
 
 export async function saveQuizAttempt(attempt: QuizAttempt, uid: string): Promise<void> {
@@ -363,6 +471,9 @@ export async function saveQuizAttempt(attempt: QuizAttempt, uid: string): Promis
         createdAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("quizAttempts", 1);
+    invalidateCacheKey(userCacheKey(uid, "attempts"));
+    invalidateCachePrefix("admin:attempts");
   } catch (e) {
     handleFirestoreError(e, OperationType.CREATE, `quizAttempts/${attempt.id}`);
   }
@@ -374,6 +485,7 @@ export async function saveActiveExamSession(uid: string, payload: Record<string,
       doc(db, "activeExamSessions", `session_${uid}`),
       clean({ ...payload, userId: uid, updatedAt: new Date().toISOString() })
     );
+    trackFirestoreWrite("activeExamSessions", 1);
   } catch {
     // Non-fatal background snapshot
   }
@@ -382,6 +494,7 @@ export async function saveActiveExamSession(uid: string, payload: Record<string,
 export async function clearActiveExamSession(uid: string) {
   try {
     await deleteDoc(doc(db, "activeExamSessions", `session_${uid}`));
+    trackFirestoreDelete("activeExamSessions", 1);
   } catch {
     // Ignore missing session
   }
@@ -390,6 +503,7 @@ export async function clearActiveExamSession(uid: string) {
 export async function loadActiveExamSession(uid: string): Promise<Record<string, any> | null> {
   try {
     const snap = await getDoc(doc(db, "activeExamSessions", `session_${uid}`));
+    trackFirestoreRead("activeExamSessions", 1);
     return snap.exists() ? (snap.data() as Record<string, any>) : null;
   } catch {
     return null;
@@ -399,16 +513,28 @@ export async function loadActiveExamSession(uid: string): Promise<Record<string,
 // ==========================================
 // EXPLORE SEARCH HISTORY
 // ==========================================
-export async function fetchSearchHistory(uid: string): Promise<ExploreResult[]> {
-  try {
-    const q = query(collection(db, "searchHistory"), where("userId", "==", uid), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "searchHistory");
-  }
+export async function fetchSearchHistory(uid: string, forceRefresh = false): Promise<ExploreResult[]> {
+  const key = userCacheKey(uid, "searchHistory");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "searchHistory"), where("userId", "==", uid), limit(40));
+        const snap = await getDocs(q);
+        trackFirestoreRead("searchHistory", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "searchHistory");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("searchHistory", v.length || 1),
+    }
+  );
 }
 
 export async function saveSearchResult(uid: string, result: ExploreResult): Promise<string> {
@@ -432,15 +558,20 @@ export async function saveSearchResult(uid: string, result: ExploreResult): Prom
         createdAt: result.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("searchHistory", 1);
+    invalidateCacheKey(userCacheKey(uid, "searchHistory"));
     return id;
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `searchHistory/${id}`);
   }
 }
 
-export async function toggleSearchSaved(id: string, saved: boolean) {
+export async function toggleSearchSaved(id: string, saved: boolean, uid?: string) {
   try {
     await updateDoc(doc(db, "searchHistory", id), { saved });
+    trackFirestoreWrite("searchHistory", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "searchHistory"));
+    else invalidateCachePrefix("u:");
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `searchHistory/${id}`);
   }
@@ -449,16 +580,28 @@ export async function toggleSearchSaved(id: string, saved: boolean) {
 // ==========================================
 // AI TUTOR CONVERSATIONS
 // ==========================================
-export async function fetchTutorConversations(uid: string): Promise<TutorConversation[]> {
-  try {
-    const q = query(collection(db, "tutorConversations"), where("userId", "==", uid), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "tutorConversations");
-  }
+export async function fetchTutorConversations(uid: string, forceRefresh = false): Promise<TutorConversation[]> {
+  const key = userCacheKey(uid, "tutorConvs");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "tutorConversations"), where("userId", "==", uid), limit(40));
+        const snap = await getDocs(q);
+        trackFirestoreRead("tutorConversations", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "tutorConversations");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("tutorConversations", v.length || 1),
+    }
+  );
 }
 
 export async function saveTutorConversation(conv: TutorConversation): Promise<void> {
@@ -472,14 +615,18 @@ export async function saveTutorConversation(conv: TutorConversation): Promise<vo
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("tutorConversations", 1);
+    if (conv.userId) invalidateCacheKey(userCacheKey(conv.userId, "tutorConvs"));
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `tutorConversations/${conv.id}`);
   }
 }
 
-export async function deleteTutorConversation(id: string) {
+export async function deleteTutorConversation(id: string, uid?: string) {
   try {
     await deleteDoc(doc(db, "tutorConversations", id));
+    trackFirestoreDelete("tutorConversations", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "tutorConvs"));
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `tutorConversations/${id}`);
   }
@@ -488,14 +635,26 @@ export async function deleteTutorConversation(id: string) {
 // ==========================================
 // FLASHCARDS (SM-2)
 // ==========================================
-export async function fetchFlashcards(uid: string): Promise<Flashcard[]> {
-  try {
-    const q = query(collection(db, "flashcards"), where("userId", "==", uid), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "flashcards");
-  }
+export async function fetchFlashcards(uid: string, forceRefresh = false): Promise<Flashcard[]> {
+  const key = userCacheKey(uid, "flashcards");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "flashcards"), where("userId", "==", uid), limit(200));
+        const snap = await getDocs(q);
+        trackFirestoreRead("flashcards", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "flashcards");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("flashcards", v.length || 1),
+    }
+  );
 }
 
 export async function saveFlashcard(uid: string, card: Flashcard): Promise<void> {
@@ -527,12 +686,15 @@ export async function saveFlashcard(uid: string, card: Flashcard): Promise<void>
         updatedAt: now,
       })
     );
+    trackFirestoreWrite("flashcards", 1);
+    invalidateCacheKey(userCacheKey(uid, "flashcards"));
+    if (card.isPublic) invalidateCachePrefix("flashcards:public");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `flashcards/${card.id}`);
   }
 }
 
-export async function updateFlashcard(id: string, data: Partial<Flashcard>): Promise<void> {
+export async function updateFlashcard(id: string, data: Partial<Flashcard>, uid?: string): Promise<void> {
   try {
     const payload: Record<string, any> = { updatedAt: new Date().toISOString() };
     if (data.front !== undefined) payload.front = data.front.slice(0, 1000);
@@ -554,28 +716,47 @@ export async function updateFlashcard(id: string, data: Partial<Flashcard>): Pro
     if (data.sourceType !== undefined) payload.sourceType = data.sourceType;
     if (data.sourceTitle !== undefined) payload.sourceTitle = data.sourceTitle.slice(0, 200);
     await updateDoc(doc(db, "flashcards", id), clean(payload));
+    trackFirestoreWrite("flashcards", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "flashcards"));
+    if (data.isPublic !== undefined) invalidateCachePrefix("flashcards:public");
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `flashcards/${id}`);
   }
 }
 
-export async function fetchPublicFlashcards(courseCode?: string): Promise<Flashcard[]> {
-  try {
-    const constraints: any[] = [where("isPublic", "==", true)];
-    if (courseCode && courseCode !== "ALL") {
-      constraints.push(where("courseCode", "==", courseCode.trim().toUpperCase()));
+export async function fetchPublicFlashcards(courseCode?: string, forceRefresh = false): Promise<Flashcard[]> {
+  const scope = courseCode && courseCode !== "ALL" ? courseCode.trim().toUpperCase() : "ALL";
+  const key = `flashcards:public:${scope}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const constraints: any[] = [where("isPublic", "==", true)];
+        if (scope !== "ALL") {
+          constraints.push(where("courseCode", "==", scope));
+        }
+        constraints.push(limit(80));
+        const snap = await getDocs(query(collection(db, "flashcards"), ...constraints));
+        trackFirestoreRead("flashcards", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Flashcard));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "flashcards");
+      }
+    },
+    {
+      ttlMs: TTL.MATERIALS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("flashcards", v.length || 1),
     }
-    constraints.push(limit(120));
-    const snap = await getDocs(query(collection(db, "flashcards"), ...constraints));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Flashcard));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "flashcards");
-  }
+  );
 }
 
-export async function deleteFlashcard(id: string) {
+export async function deleteFlashcard(id: string, uid?: string) {
   try {
     await deleteDoc(doc(db, "flashcards", id));
+    trackFirestoreDelete("flashcards", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "flashcards"));
+    invalidateCachePrefix("flashcards:public");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `flashcards/${id}`);
   }
@@ -584,14 +765,26 @@ export async function deleteFlashcard(id: string) {
 // ==========================================
 // STUDY PLANS
 // ==========================================
-export async function fetchStudyPlans(uid: string): Promise<StudyPlan[]> {
-  try {
-    const q = query(collection(db, "studyPlans"), where("userId", "==", uid), limit(30));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "studyPlans");
-  }
+export async function fetchStudyPlans(uid: string, forceRefresh = false): Promise<StudyPlan[]> {
+  const key = userCacheKey(uid, "studyPlans");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "studyPlans"), where("userId", "==", uid), limit(30));
+        const snap = await getDocs(q);
+        trackFirestoreRead("studyPlans", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "studyPlans");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("studyPlans", v.length || 1),
+    }
+  );
 }
 
 export async function saveStudyPlan(uid: string, plan: StudyPlan): Promise<string> {
@@ -612,36 +805,55 @@ export async function saveStudyPlan(uid: string, plan: StudyPlan): Promise<strin
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("studyPlans", 1);
+    invalidateCacheKey(userCacheKey(uid, "studyPlans"));
     return id;
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `studyPlans/${id}`);
   }
 }
 
-export async function deleteStudyPlan(id: string) {
+export async function deleteStudyPlan(id: string, uid?: string) {
   try {
     await deleteDoc(doc(db, "studyPlans", id));
+    trackFirestoreDelete("studyPlans", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "studyPlans"));
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `studyPlans/${id}`);
   }
 }
 
 // ==========================================
-// STUDENT NOTES & BOOKMARKS
+// STUDENT NOTES
 // ==========================================
-export async function fetchNotes(uid: string): Promise<StudentNote[]> {
-  try {
-    const q = query(collection(db, "notes"), where("userId", "==", uid), limit(150));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "notes");
-  }
+export async function fetchNotes(uid: string, forceRefresh = false): Promise<StudentNote[]> {
+  const key = userCacheKey(uid, "notes");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "notes"), where("userId", "==", uid), limit(150));
+        const snap = await getDocs(q);
+        trackFirestoreRead("notes", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "notes");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("notes", v.length || 1),
+    }
+  );
 }
 
-export async function saveNote(uid: string, note: Omit<StudentNote, "id" | "userId" | "createdAt"> & { id?: string }): Promise<string> {
+export async function saveNote(
+  uid: string,
+  note: Omit<StudentNote, "id" | "userId" | "createdAt"> & { id?: string }
+): Promise<string> {
   const id = note.id || makeDocId("note");
   try {
     await setDoc(
@@ -657,15 +869,19 @@ export async function saveNote(uid: string, note: Omit<StudentNote, "id" | "user
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("notes", 1);
+    invalidateCacheKey(userCacheKey(uid, "notes"));
     return id;
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `notes/${id}`);
   }
 }
 
-export async function deleteNote(id: string) {
+export async function deleteNote(id: string, uid?: string) {
   try {
     await deleteDoc(doc(db, "notes", id));
+    trackFirestoreDelete("notes", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "notes"));
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `notes/${id}`);
   }
@@ -674,18 +890,32 @@ export async function deleteNote(id: string) {
 // ==========================================
 // ACADEMIC RESOURCES
 // ==========================================
-export async function fetchResources(): Promise<AcademicResource[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "resources"), limit(100)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "resources");
-  }
+export async function fetchResources(forceRefresh = false): Promise<AcademicResource[]> {
+  return cachedFetch(
+    "resources:all",
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "resources"), limit(100)));
+        trackFirestoreRead("resources", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "resources");
+      }
+    },
+    {
+      ttlMs: TTL.MATERIALS,
+      forceRefresh,
+      persistInSession: true,
+      onCacheHit: (v) => trackCacheHit("resources", v.length || 1),
+    }
+  );
 }
 
 export async function saveResource(resource: AcademicResource) {
   try {
     await setDoc(doc(db, "resources", resource.id), clean(resource));
+    trackFirestoreWrite("resources", 1);
+    invalidateCacheKey("resources:all");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `resources/${resource.id}`);
   }
@@ -694,98 +924,84 @@ export async function saveResource(resource: AcademicResource) {
 export async function deleteResource(id: string) {
   try {
     await deleteDoc(doc(db, "resources", id));
+    trackFirestoreDelete("resources", 1);
+    invalidateCacheKey("resources:all");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `resources/${id}`);
   }
 }
 
 // ==========================================
-// STUDY GROUPS & MESSAGES
-// ==========================================
-export async function fetchStudyGroups(): Promise<StudyGroup[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "studyGroups"), limit(50)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "studyGroups");
-  }
-}
-
-export async function createStudyGroup(group: StudyGroup) {
-  try {
-    await setDoc(doc(db, "studyGroups", group.id), clean(group));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.CREATE, `studyGroups/${group.id}`);
-  }
-}
-
-export async function fetchGroupMessages(groupId: string): Promise<GroupMessage[]> {
-  try {
-    const q = query(
-      collection(db, "studyGroups", groupId, "messages"),
-      orderBy("createdAt", "asc"),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, `studyGroups/${groupId}/messages`);
-  }
-}
-
-export async function sendGroupMessage(groupId: string, msg: GroupMessage) {
-  try {
-    await setDoc(doc(db, "studyGroups", groupId, "messages", msg.id), clean(msg));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.CREATE, `studyGroups/${groupId}/messages/${msg.id}`);
-  }
-}
-
-export async function flagGroupMessage(groupId: string, messageId: string) {
-  try {
-    await updateDoc(doc(db, "studyGroups", groupId, "messages", messageId), { flagged: true });
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `studyGroups/${groupId}/messages/${messageId}`);
-  }
-}
-
-// ==========================================
 // CHALLENGES & LEADERBOARD
 // ==========================================
-export async function fetchChallenges(includeInactive = false): Promise<ChallengeRecord[]> {
-  try {
-    const q = includeInactive
-      ? query(collection(db, "challenges"), limit(50))
-      : query(collection(db, "challenges"), where("active", "==", true), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "challenges");
-  }
+export async function fetchChallenges(includeInactive = false, forceRefresh = false): Promise<ChallengeRecord[]> {
+  const key = includeInactive ? "challenges:all" : "challenges:active";
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = includeInactive
+          ? query(collection(db, "challenges"), limit(50))
+          : query(collection(db, "challenges"), where("active", "==", true), limit(50));
+        const snap = await getDocs(q);
+        trackFirestoreRead("challenges", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "challenges");
+      }
+    },
+    {
+      ttlMs: TTL.CHALLENGES,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("challenges", v.length || 1),
+    }
+  );
 }
 
 export async function saveChallenge(challenge: ChallengeRecord) {
   try {
     await setDoc(doc(db, "challenges", challenge.id), clean(challenge));
+    trackFirestoreWrite("challenges", 1);
+    invalidateCachePrefix("challenges:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `challenges/${challenge.id}`);
   }
 }
 
-export async function fetchLeaderboard(): Promise<ChallengeSubmission[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "challengeSubmissions"), limit(100)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => b.score / (b.total || 1) - a.score / (a.total || 1));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "challengeSubmissions");
-  }
+export async function deleteChallenge(id: string): Promise<void> {
+  await deleteDoc(doc(db, "challenges", id));
+  trackFirestoreDelete("challenges", 1);
+  invalidateCachePrefix("challenges:");
+}
+
+export async function fetchLeaderboard(forceRefresh = false): Promise<ChallengeSubmission[]> {
+  return cachedFetch(
+    "challenges:leaderboard",
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "challengeSubmissions"), limit(100)));
+        trackFirestoreRead("challengeSubmissions", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => b.score / (b.total || 1) - a.score / (a.total || 1));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "challengeSubmissions");
+      }
+    },
+    {
+      ttlMs: TTL.LEADERBOARD,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("challengeSubmissions", v.length || 1),
+    }
+  );
 }
 
 export async function saveChallengeSubmission(sub: ChallengeSubmission) {
   try {
     await setDoc(doc(db, "challengeSubmissions", sub.id), clean(sub));
+    trackFirestoreWrite("challengeSubmissions", 1);
+    invalidateCacheKey("challenges:leaderboard");
+    invalidateCachePrefix("admin:challengeSubs");
   } catch (e) {
     handleFirestoreError(e, OperationType.CREATE, `challengeSubmissions/${sub.id}`);
   }
@@ -800,18 +1016,32 @@ export async function saveExamConfigToDb(config: JambConfig) {
       doc(db, "examConfigs", "global"),
       clean({ ...config, updatedAt: new Date().toISOString() })
     );
+    trackFirestoreWrite("examConfigs", 1);
+    invalidateCacheKey("config:exam");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, "examConfigs/global");
   }
 }
 
-export async function fetchExamConfigFromDb(): Promise<JambConfig | null> {
-  try {
-    const snap = await getDoc(doc(db, "examConfigs", "global"));
-    return snap.exists() ? (snap.data() as JambConfig) : null;
-  } catch {
-    return null;
-  }
+export async function fetchExamConfigFromDb(forceRefresh = false): Promise<JambConfig | null> {
+  return cachedFetch(
+    "config:exam",
+    async () => {
+      try {
+        const snap = await getDoc(doc(db, "examConfigs", "global"));
+        trackFirestoreRead("examConfigs", 1);
+        return snap.exists() ? (snap.data() as JambConfig) : null;
+      } catch {
+        return null;
+      }
+    },
+    {
+      ttlMs: TTL.CONFIG,
+      forceRefresh,
+      persistInSession: true,
+      onCacheHit: () => trackCacheHit("examConfigs", 1),
+    }
+  );
 }
 
 export async function saveAiProviderConfig(cfg: AiProviderConfig) {
@@ -820,18 +1050,31 @@ export async function saveAiProviderConfig(cfg: AiProviderConfig) {
       doc(db, "aiProviderConfigs", "default"),
       clean({ ...cfg, updatedAt: new Date().toISOString() })
     );
+    trackFirestoreWrite("aiProviderConfigs", 1);
+    invalidateCacheKey("config:aiProvider");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, "aiProviderConfigs/default");
   }
 }
 
-export async function fetchAiProviderConfig(): Promise<AiProviderConfig | null> {
-  try {
-    const snap = await getDoc(doc(db, "aiProviderConfigs", "default"));
-    return snap.exists() ? (snap.data() as AiProviderConfig) : null;
-  } catch {
-    return null;
-  }
+export async function fetchAiProviderConfig(forceRefresh = false): Promise<AiProviderConfig | null> {
+  return cachedFetch(
+    "config:aiProvider",
+    async () => {
+      try {
+        const snap = await getDoc(doc(db, "aiProviderConfigs", "default"));
+        trackFirestoreRead("aiProviderConfigs", 1);
+        return snap.exists() ? (snap.data() as AiProviderConfig) : null;
+      } catch {
+        return null;
+      }
+    },
+    {
+      ttlMs: TTL.CONFIG,
+      forceRefresh,
+      onCacheHit: () => trackCacheHit("aiProviderConfigs", 1),
+    }
+  );
 }
 
 export async function logAiUsage(uid: string, feature: string, model: string, status: "success" | "error") {
@@ -843,20 +1086,33 @@ export async function logAiUsage(uid: string, feature: string, model: string, st
       status,
       createdAt: new Date().toISOString(),
     });
+    trackFirestoreWrite("aiUsageLogs", 1);
+    invalidateCacheKey("admin:aiUsageLogs");
   } catch {
     // Non-blocking telemetry
   }
 }
 
-export async function fetchAiUsageLogs(): Promise<any[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "aiUsageLogs"), limit(100)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "aiUsageLogs");
-  }
+export async function fetchAiUsageLogs(forceRefresh = false): Promise<any[]> {
+  return cachedFetch(
+    "admin:aiUsageLogs",
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "aiUsageLogs"), limit(60)));
+        trackFirestoreRead("aiUsageLogs", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "aiUsageLogs");
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("aiUsageLogs", v.length || 1),
+    }
+  );
 }
 
 export async function logAdminAction(
@@ -880,26 +1136,74 @@ export async function logAdminAction(
         createdAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("auditLogs", 1);
+    invalidateCacheKey("admin:auditLogs");
   } catch {
     // Non-blocking audit
   }
 }
 
-export async function fetchAuditLogs(): Promise<AuditLog[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "auditLogs"), limit(100)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "auditLogs");
-  }
+export async function fetchAuditLogs(forceRefresh = false): Promise<AuditLog[]> {
+  return cachedFetch(
+    "admin:auditLogs",
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "auditLogs"), limit(60)));
+        trackFirestoreRead("auditLogs", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "auditLogs");
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("auditLogs", v.length || 1),
+    }
+  );
 }
 
-export async function fetchAllUsersForAdmin(): Promise<any[]> {
+export async function fetchAllUsersForAdmin(pageSize = 50, forceRefresh = false): Promise<any[]> {
+  const key = `admin:users:${pageSize}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "users"), limit(pageSize)));
+        trackFirestoreRead("users", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "users");
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("users", v.length || 1),
+    }
+  );
+}
+
+export async function fetchUsersPage(options: {
+  pageSize?: number;
+  cursor?: DocumentSnapshot | null;
+}): Promise<{ items: any[]; lastDoc: DocumentSnapshot | null; hasMore: boolean }> {
+  const { pageSize = 50, cursor = null } = options;
   try {
-    const snap = await getDocs(query(collection(db, "users"), limit(100)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    const constraints: any[] = [orderBy(documentId())];
+    if (cursor) constraints.push(startAfter(cursor));
+    constraints.push(limit(pageSize + 1));
+    const snap = await getDocs(query(collection(db, "users"), ...constraints));
+    trackFirestoreRead("users", snap.docs.length);
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: docs.map((d) => ({ id: d.id, ...(d.data() as any) })),
+      lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
   } catch (e) {
     handleFirestoreError(e, OperationType.LIST, "users");
   }
@@ -913,36 +1217,63 @@ export async function markDailyRevisionComplete(uid: string, dateKey: string) {
       completed: true,
       createdAt: new Date().toISOString(),
     });
+    trackFirestoreWrite("dailyRevisions", 1);
+    invalidateCacheKey(userCacheKey(uid, "dailyRevisions"));
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `dailyRevisions/${uid}_${dateKey}`);
   }
 }
 
-export async function fetchDailyRevisions(uid: string): Promise<string[]> {
-  try {
-    const q = query(collection(db, "dailyRevisions"), where("userId", "==", uid), limit(60));
-    const snap = await getDocs(q);
-    return snap.docs.filter((d) => d.data().completed).map((d) => d.data().dateKey as string);
-  } catch {
-    return [];
-  }
+export async function fetchDailyRevisions(uid: string, forceRefresh = false): Promise<string[]> {
+  const key = userCacheKey(uid, "dailyRevisions");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "dailyRevisions"), where("userId", "==", uid), limit(60));
+        const snap = await getDocs(q);
+        trackFirestoreRead("dailyRevisions", snap.docs.length);
+        return snap.docs.filter((d) => d.data().completed).map((d) => d.data().dateKey as string);
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("dailyRevisions", v.length || 1),
+    }
+  );
 }
 
 // ==========================================
-// DYNAMIC COURSES (Course-code driven)
+// DYNAMIC COURSES (Course-code driven, cached)
 // ==========================================
-export async function fetchCourses(includeInactive = false): Promise<AcademicCourse[]> {
-  try {
-    const q = includeInactive
-      ? query(collection(db, "courses"), limit(200))
-      : query(collection(db, "courses"), where("isActive", "==", true), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as AcademicCourse))
-      .sort((a, b) => (a.code || "").localeCompare(b.code || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "courses");
-  }
+export async function fetchCourses(includeInactive = false, forceRefresh = false): Promise<AcademicCourse[]> {
+  const key = includeInactive ? "courses:all" : "courses:active";
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = includeInactive
+          ? query(collection(db, "courses"), limit(200))
+          : query(collection(db, "courses"), where("isActive", "==", true), limit(200));
+        const snap = await getDocs(q);
+        trackFirestoreRead("courses", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as AcademicCourse))
+          .sort((a, b) => (a.code || "").localeCompare(b.code || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "courses");
+      }
+    },
+    {
+      ttlMs: TTL.COURSES,
+      forceRefresh,
+      persistInSession: true,
+      onCacheHit: (v) => trackCacheHit("courses", v.length || 1),
+    }
+  );
 }
 
 export async function saveCourse(course: AcademicCourse, uid: string): Promise<void> {
@@ -964,6 +1295,8 @@ export async function saveCourse(course: AcademicCourse, uid: string): Promise<v
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("courses", 1);
+    invalidateCachePrefix("courses:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `courses/${course.id}`);
   }
@@ -975,6 +1308,8 @@ export async function toggleCourseActive(courseId: string, isActive: boolean): P
       isActive,
       updatedAt: new Date().toISOString(),
     });
+    trackFirestoreWrite("courses", 1);
+    invalidateCachePrefix("courses:");
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `courses/${courseId}`);
   }
@@ -983,6 +1318,8 @@ export async function toggleCourseActive(courseId: string, isActive: boolean): P
 export async function deleteCourse(courseId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, "courses", courseId));
+    trackFirestoreDelete("courses", 1);
+    invalidateCachePrefix("courses:");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `courses/${courseId}`);
   }
@@ -990,48 +1327,83 @@ export async function deleteCourse(courseId: string): Promise<void> {
 
 export async function seedInitial100LevelCourses(adminUid: string): Promise<AcademicCourse[]> {
   const starters = buildStarterCourses(adminUid);
-  const existing = await fetchCourses(true);
+  const existing = await fetchCourses(true, true);
   const existingCodes = new Set(existing.map((c) => c.code.toUpperCase()));
-  const created: AcademicCourse[] = [];
-  for (const c of starters) {
-    if (!existingCodes.has(c.code.toUpperCase())) {
-      await saveCourse(c, adminUid);
-      created.push(c);
-    }
+  const toCreate = starters.filter((c) => !existingCodes.has(c.code.toUpperCase()));
+  if (toCreate.length === 0) return [];
+  const batch = writeBatch(db);
+  const now = new Date().toISOString();
+  for (const c of toCreate) {
+    batch.set(
+      doc(db, "courses", c.id),
+      clean({
+        code: c.code.trim().toUpperCase().slice(0, 40),
+        title: c.title.trim().slice(0, 200),
+        description: (c.description || "").trim().slice(0, 2000),
+        academicLevel: (c.academicLevel || "100 Level").slice(0, 80),
+        semester: (c.semester || "First Semester").slice(0, 80),
+        category: (c.category || "University").slice(0, 80),
+        outlineSummary: (c.outlineSummary || "").slice(0, 4000),
+        topics: (c.topics || []).map((t) => t.trim()).filter(Boolean).slice(0, 80),
+        isActive: Boolean(c.isActive),
+        createdBy: adminUid,
+        createdAt: c.createdAt || now,
+        updatedAt: now,
+      })
+    );
   }
-  return created;
+  await batch.commit();
+  trackFirestoreWrite("courses", toCreate.length);
+  invalidateCachePrefix("courses:");
+  return toCreate;
 }
 
 // ==========================================
-// INDEPENDENT ENGLISH QUESTION BANK
+// INDEPENDENT ENGLISH QUESTION BANK (CACHED)
 // ==========================================
-export async function fetchEnglishQuestions(includeAll = false, maxLimit = 5000): Promise<EnglishQuestion[]> {
-  try {
-    const pageSize = Math.min(500, Math.max(1, maxLimit));
-    const all: EnglishQuestion[] = [];
-    let cursor: DocumentSnapshot | null = null;
-    while (all.length < maxLimit) {
-      const batchLimit = Math.min(pageSize, maxLimit - all.length);
-      const constraints: any[] = [];
-      if (!includeAll) {
-        constraints.push(where("reviewStatus", "in", ["approved", "published"]));
+export async function fetchEnglishQuestions(
+  includeAll = false,
+  maxLimit = 2000,
+  forceRefresh = false
+): Promise<EnglishQuestion[]> {
+  const key = `englishQuestions:${includeAll ? "all" : "pub"}:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const pageSize = Math.min(500, Math.max(1, maxLimit));
+        const all: EnglishQuestion[] = [];
+        let cursor: DocumentSnapshot | null = null;
+        while (all.length < maxLimit) {
+          const batchLimit = Math.min(pageSize, maxLimit - all.length);
+          const constraints: any[] = [];
+          if (!includeAll) {
+            constraints.push(where("reviewStatus", "in", ["approved", "published"]));
+          }
+          if (cursor) {
+            constraints.push(startAfter(cursor));
+          }
+          constraints.push(limit(batchLimit));
+          const snap = await getDocs(query(collection(db, "englishQuestions"), ...constraints));
+          trackFirestoreRead("englishQuestions", snap.docs.length);
+          if (snap.empty) break;
+          for (const d of snap.docs) {
+            all.push({ id: d.id, ...(d.data() as any) } as EnglishQuestion);
+          }
+          if (snap.docs.length < batchLimit) break;
+          cursor = snap.docs[snap.docs.length - 1];
+        }
+        return all;
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "englishQuestions");
       }
-      if (cursor) {
-        constraints.push(startAfter(cursor));
-      }
-      constraints.push(limit(batchLimit));
-      const snap = await getDocs(query(collection(db, "englishQuestions"), ...constraints));
-      if (snap.empty) break;
-      for (const d of snap.docs) {
-        all.push({ id: d.id, ...(d.data() as any) } as EnglishQuestion);
-      }
-      if (snap.docs.length < batchLimit) break;
-      cursor = snap.docs[snap.docs.length - 1];
+    },
+    {
+      ttlMs: TTL.QUESTIONS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("englishQuestions", v.length || 1),
     }
-    return all;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "englishQuestions");
-  }
+  );
 }
 
 export async function saveEnglishQuestion(q: EnglishQuestion, uid: string): Promise<void> {
@@ -1064,6 +1436,8 @@ export async function saveEnglishQuestion(q: EnglishQuestion, uid: string): Prom
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("englishQuestions", 1);
+    invalidateCachePrefix("englishQuestions:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `englishQuestions/${q.id}`);
   }
@@ -1107,35 +1481,52 @@ export async function batchSaveEnglishQuestions(questions: EnglishQuestion[], ui
     }
     try {
       await batch.commit();
+      trackFirestoreWrite("englishQuestions", chunk.length);
     } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, "englishQuestions/batch");
     }
   }
+  invalidateCachePrefix("englishQuestions:");
 }
 
 export async function deleteEnglishQuestion(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, "englishQuestions", id));
+    trackFirestoreDelete("englishQuestions", 1);
+    invalidateCachePrefix("englishQuestions:");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `englishQuestions/${id}`);
   }
 }
 
 // ==========================================
-// LEARNING MATERIALS (METADATA IN FIRESTORE, FILES ON DISK)
+// LEARNING MATERIALS (CACHED)
 // ==========================================
-export async function fetchMaterials(includeUnpublished = false): Promise<LearningMaterial[]> {
-  try {
-    const q = includeUnpublished
-      ? query(collection(db, "materials"), limit(250))
-      : query(collection(db, "materials"), where("isPublished", "==", true), limit(250));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as LearningMaterial))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "materials");
-  }
+export async function fetchMaterials(includeUnpublished = false, forceRefresh = false): Promise<LearningMaterial[]> {
+  const key = includeUnpublished ? "materials:all" : "materials:pub";
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = includeUnpublished
+          ? query(collection(db, "materials"), limit(200))
+          : query(collection(db, "materials"), where("isPublished", "==", true), limit(200));
+        const snap = await getDocs(q);
+        trackFirestoreRead("materials", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as LearningMaterial))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "materials");
+      }
+    },
+    {
+      ttlMs: TTL.MATERIALS,
+      forceRefresh,
+      persistInSession: true,
+      onCacheHit: (v) => trackCacheHit("materials", v.length || 1),
+    }
+  );
 }
 
 export async function saveMaterial(mat: LearningMaterial, uid: string): Promise<void> {
@@ -1163,6 +1554,8 @@ export async function saveMaterial(mat: LearningMaterial, uid: string): Promise<
         updatedAt: new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("materials", 1);
+    invalidateCachePrefix("materials:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `materials/${mat.id}`);
   }
@@ -1171,6 +1564,8 @@ export async function saveMaterial(mat: LearningMaterial, uid: string): Promise<
 export async function deleteMaterial(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, "materials", id));
+    trackFirestoreDelete("materials", 1);
+    invalidateCachePrefix("materials:");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `materials/${id}`);
   }
@@ -1179,18 +1574,33 @@ export async function deleteMaterial(id: string): Promise<void> {
 // ==========================================
 // UPLOAD HISTORY
 // ==========================================
-export async function fetchUploadHistory(scope?: "course" | "english" | "materials"): Promise<UploadHistoryRecord[]> {
-  try {
-    const q = scope
-      ? query(collection(db, "uploadHistory"), where("bankScope", "==", scope), limit(100))
-      : query(collection(db, "uploadHistory"), limit(150));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as UploadHistoryRecord))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "uploadHistory");
-  }
+export async function fetchUploadHistory(
+  scope?: "course" | "english" | "materials",
+  forceRefresh = false
+): Promise<UploadHistoryRecord[]> {
+  const key = `admin:uploadHistory:${scope || "all"}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = scope
+          ? query(collection(db, "uploadHistory"), where("bankScope", "==", scope), limit(60))
+          : query(collection(db, "uploadHistory"), limit(60));
+        const snap = await getDocs(q);
+        trackFirestoreRead("uploadHistory", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as UploadHistoryRecord))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "uploadHistory");
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("uploadHistory", v.length || 1),
+    }
+  );
 }
 
 export async function saveUploadHistory(rec: UploadHistoryRecord): Promise<void> {
@@ -1212,24 +1622,38 @@ export async function saveUploadHistory(rec: UploadHistoryRecord): Promise<void>
         createdAt: rec.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("uploadHistory", 1);
+    invalidateCachePrefix("admin:uploadHistory:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `uploadHistory/${rec.id}`);
   }
 }
 
 // ==========================================
-// STUDENT QUESTION BOOKMARKS
+// STUDENT QUESTION BOOKMARKS (CACHED)
 // ==========================================
-export async function fetchUserBookmarks(uid: string): Promise<QuestionBookmark[]> {
-  try {
-    const q = query(collection(db, "bookmarks"), where("userId", "==", uid), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as QuestionBookmark))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "bookmarks");
-  }
+export async function fetchUserBookmarks(uid: string, forceRefresh = false): Promise<QuestionBookmark[]> {
+  const key = userCacheKey(uid, "bookmarks");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "bookmarks"), where("userId", "==", uid), limit(200));
+        const snap = await getDocs(q);
+        trackFirestoreRead("bookmarks", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as QuestionBookmark))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "bookmarks");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("bookmarks", v.length || 1),
+    }
+  );
 }
 
 export async function saveBookmark(bm: QuestionBookmark): Promise<void> {
@@ -1249,48 +1673,47 @@ export async function saveBookmark(bm: QuestionBookmark): Promise<void> {
         createdAt: bm.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("bookmarks", 1);
+    invalidateCacheKey(userCacheKey(bm.userId, "bookmarks"));
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `bookmarks/${bm.id}`);
   }
 }
 
-export async function deleteBookmark(id: string): Promise<void> {
+export async function deleteBookmark(id: string, uid?: string): Promise<void> {
   try {
     await deleteDoc(doc(db, "bookmarks", id));
+    trackFirestoreDelete("bookmarks", 1);
+    if (uid) invalidateCacheKey(userCacheKey(uid, "bookmarks"));
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `bookmarks/${id}`);
   }
 }
 
-// Admin helper to update user role (supports moderator, admin, super_admin markers)
+// ==========================================
+// ADMIN USER MANAGEMENT (BATCHED, NO MODERATOR NOISE)
+// ==========================================
 export async function adminUpdateUserRole(
   targetUid: string,
   role: "student" | "moderator" | "practitioner" | "educator" | "researcher" | "admin" | "super_admin"
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, "users", targetUid), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "users", targetUid), {
       role,
       updatedAt: new Date().toISOString(),
     });
     if (role === "admin" || role === "super_admin") {
-      await setDoc(doc(db, "admins", targetUid), {
-        uid: targetUid,
-        grantedAt: new Date().toISOString(),
-      });
-      await setDoc(doc(db, "moderators", targetUid), {
-        uid: targetUid,
-        grantedAt: new Date().toISOString(),
-      });
-    } else if (role === "moderator") {
-      await deleteDoc(doc(db, "admins", targetUid)).catch(() => {});
-      await setDoc(doc(db, "moderators", targetUid), {
+      batch.set(doc(db, "admins", targetUid), {
         uid: targetUid,
         grantedAt: new Date().toISOString(),
       });
     } else {
-      await deleteDoc(doc(db, "admins", targetUid)).catch(() => {});
-      await deleteDoc(doc(db, "moderators", targetUid)).catch(() => {});
+      batch.delete(doc(db, "admins", targetUid));
     }
+    await batch.commit();
+    trackFirestoreWrite("users", 2);
+    invalidateCachePrefix("admin:users:");
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `users/${targetUid}`);
   }
@@ -1302,903 +1725,110 @@ export async function adminSetUserRestricted(targetUid: string, isRestricted: bo
       isRestricted,
       updatedAt: new Date().toISOString(),
     });
+    trackFirestoreWrite("users", 1);
+    invalidateCachePrefix("admin:users:");
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function adminDeleteUserRecord(targetUid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, "admins", targetUid)).catch(() => {});
+    await deleteDoc(doc(db, "users", targetUid));
+    trackFirestoreDelete("users", 1);
+    invalidateCachePrefix("admin:users:");
+  } catch (e) {
+    handleFirestoreError(e, OperationType.DELETE, `users/${targetUid}`);
   }
 }
 
 // ==========================================
 // MATERIAL BOOKMARKS (Digital Library)
 // ==========================================
-export async function fetchMaterialBookmarks(uid: string): Promise<import("../types").MaterialBookmark[]> {
-  try {
-    const q = query(collection(db, "materialBookmarks"), where("userId", "==", uid), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch {
-    return [];
-  }
+export async function fetchMaterialBookmarks(uid: string, forceRefresh = false): Promise<MaterialBookmark[]> {
+  const key = userCacheKey(uid, "materialBookmarks");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "materialBookmarks"), where("userId", "==", uid), limit(150));
+        const snap = await getDocs(q);
+        trackFirestoreRead("materialBookmarks", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("materialBookmarks", v.length || 1),
+    }
+  );
 }
 
-export async function saveMaterialBookmark(bm: import("../types").MaterialBookmark): Promise<void> {
+export async function saveMaterialBookmark(bm: MaterialBookmark): Promise<void> {
   await setDoc(doc(db, "materialBookmarks", bm.id), clean(bm));
+  trackFirestoreWrite("materialBookmarks", 1);
+  invalidateCacheKey(userCacheKey(bm.userId, "materialBookmarks"));
 }
 
-export async function deleteMaterialBookmark(id: string): Promise<void> {
+export async function deleteMaterialBookmark(id: string, uid?: string): Promise<void> {
   await deleteDoc(doc(db, "materialBookmarks", id));
+  trackFirestoreDelete("materialBookmarks", 1);
+  if (uid) invalidateCacheKey(userCacheKey(uid, "materialBookmarks"));
 }
 
 // ==========================================
 // TEMPORARY STUDENT UPLOADS (My Uploads)
 // ==========================================
-export async function fetchStudentUploads(uid: string): Promise<import("../types").StudentUpload[]> {
-  try {
-    const q = query(collection(db, "studentUploads"), where("userId", "==", uid), limit(100));
-    const snap = await getDocs(q);
-    const now = Date.now();
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").StudentUpload))
-      .filter((item) => !item.expiresAt || new Date(item.expiresAt).getTime() > now)
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "studentUploads");
-  }
+export async function fetchStudentUploads(uid: string, forceRefresh = false): Promise<StudentUpload[]> {
+  const key = userCacheKey(uid, "studentUploads");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "studentUploads"), where("userId", "==", uid), limit(60));
+        const snap = await getDocs(q);
+        trackFirestoreRead("studentUploads", snap.docs.length);
+        const now = Date.now();
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as StudentUpload))
+          .filter((item) => !item.expiresAt || new Date(item.expiresAt).getTime() > now)
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "studentUploads");
+      }
+    },
+    {
+      ttlMs: TTL.USER_DATA,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("studentUploads", v.length || 1),
+    }
+  );
 }
 
-export async function saveStudentUpload(upload: import("../types").StudentUpload): Promise<void> {
+export async function saveStudentUpload(upload: StudentUpload): Promise<void> {
   try {
     await setDoc(doc(db, "studentUploads", upload.id), clean(upload));
+    trackFirestoreWrite("studentUploads", 1);
+    invalidateCacheKey(userCacheKey(upload.userId, "studentUploads"));
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `studentUploads/${upload.id}`);
   }
 }
 
-export async function deleteStudentUploadDoc(id: string): Promise<void> {
+export async function deleteStudentUploadDoc(id: string, uid?: string): Promise<void> {
   await deleteDoc(doc(db, "studentUploads", id));
-}
-
-// ==========================================
-// MEDIQ COMMUNITY: DISCUSSIONS, REPLIES & MEMBERSHIPS
-// ==========================================
-export async function fetchDiscussions(courseCode?: string, includeHidden = false): Promise<import("../types").CommunityDiscussion[]> {
-  try {
-    const q = courseCode && courseCode !== "ALL"
-      ? query(collection(db, "discussions"), where("courseCode", "==", courseCode), limit(150))
-      : query(collection(db, "discussions"), limit(150));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").CommunityDiscussion))
-      .filter((d) => includeHidden || d.status === "active")
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "discussions");
-  }
-}
-
-export async function saveDiscussion(discussion: import("../types").CommunityDiscussion): Promise<void> {
-  await setDoc(doc(db, "discussions", discussion.id), clean(discussion));
-}
-
-export async function updateDiscussion(id: string, data: Record<string, any>): Promise<void> {
-  await updateDoc(doc(db, "discussions", id), clean({ ...data, updatedAt: new Date().toISOString() }));
-}
-
-export async function deleteDiscussion(id: string): Promise<void> {
-  await deleteDoc(doc(db, "discussions", id));
-}
-
-export async function fetchDiscussionReplies(discussionId: string): Promise<import("../types").DiscussionReply[]> {
-  const q = query(collection(db, "discussions", discussionId, "replies"), orderBy("createdAt", "asc"), limit(150));
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").DiscussionReply));
-}
-
-export async function saveDiscussionReply(discussionId: string, reply: import("../types").DiscussionReply): Promise<void> {
-  await setDoc(doc(db, "discussions", discussionId, "replies", reply.id), clean(reply));
-}
-
-export async function updateDiscussionReply(discussionId: string, replyId: string, data: Record<string, any>): Promise<void> {
-  await updateDoc(doc(db, "discussions", discussionId, "replies", replyId), clean(data));
-}
-
-export async function deleteDiscussionReply(discussionId: string, replyId: string): Promise<void> {
-  await deleteDoc(doc(db, "discussions", discussionId, "replies", replyId));
-}
-
-export async function fetchCommunityMemberships(uid: string): Promise<import("../types").CommunityMembership[]> {
-  try {
-    const q = query(collection(db, "communityMemberships"), where("userId", "==", uid), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch {
-    return [];
-  }
-}
-
-export async function joinCommunity(membership: import("../types").CommunityMembership): Promise<void> {
-  await setDoc(doc(db, "communityMemberships", membership.id), clean(membership));
-}
-
-export async function leaveCommunity(membershipId: string): Promise<void> {
-  await deleteDoc(doc(db, "communityMemberships", membershipId));
-}
-
-// ==========================================
-// SHARED STUDENT RESOURCES (Separate from Official Library)
-// ==========================================
-export async function fetchSharedResources(includeHidden = false): Promise<import("../types").SharedResource[]> {
-  try {
-    const q = includeHidden
-      ? query(collection(db, "sharedResources"), limit(150))
-      : query(collection(db, "sharedResources"), where("visibility", "==", "shared"), limit(150));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").SharedResource))
-      .filter((r) => includeHidden || r.status === "active")
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export async function fetchMySharedResources(uid: string): Promise<import("../types").SharedResource[]> {
-  try {
-    const q = query(collection(db, "sharedResources"), where("ownerId", "==", uid), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").SharedResource))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export async function saveSharedResource(resource: import("../types").SharedResource): Promise<void> {
-  await setDoc(doc(db, "sharedResources", resource.id), clean(resource));
-}
-
-export async function updateSharedResource(id: string, data: Record<string, any>): Promise<void> {
-  await updateDoc(doc(db, "sharedResources", id), clean(data));
-}
-
-export async function deleteSharedResource(id: string): Promise<void> {
-  await deleteDoc(doc(db, "sharedResources", id));
-}
-
-// ==========================================
-// PUBLIC PROFILES & PRIVATE ACADEMIC MESSAGING
-// ==========================================
-export async function fetchPublicProfiles(): Promise<any[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "publicProfiles"), limit(150)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-  } catch {
-    return [];
-  }
-}
-
-export async function fetchDmThreads(uid: string): Promise<import("../types").DirectMessageThread[]> {
-  try {
-    const q = query(collection(db, "dmThreads"), where("participants", "array-contains", uid), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").DirectMessageThread))
-      .sort((a, b) => (b.lastMessageAt || "").localeCompare(a.lastMessageAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export async function createOrGetDmThread(thread: import("../types").DirectMessageThread): Promise<void> {
-  await setDoc(doc(db, "dmThreads", thread.id), clean(thread), { merge: true });
-}
-
-export async function fetchDmMessages(threadId: string): Promise<import("../types").DirectMessage[]> {
-  const q = query(collection(db, "dmThreads", threadId, "messages"), orderBy("createdAt", "asc"), limit(150));
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").DirectMessage));
-}
-
-export async function sendDmMessage(
-  threadId: string,
-  msg: DirectMessage,
-  recipientId?: string
-): Promise<void> {
-  const payload = clean({
-    ...msg,
-    readBy: Array.isArray(msg.readBy) && msg.readBy.length > 0 ? msg.readBy : [msg.senderId],
-  });
-  await setDoc(doc(db, "dmThreads", threadId, "messages", msg.id), payload);
-  const preview = msg.text.trim()
-    ? msg.text.trim().slice(0, 140)
-    : msg.attachmentName
-      ? `Attachment: ${msg.attachmentName}`
-      : "New message";
-  const updates: Record<string, any> = {
-    lastMessage: preview,
-    lastMessageAt: msg.createdAt,
-    lastSenderId: msg.senderId,
-  };
-  if (recipientId && recipientId !== msg.senderId) {
-    updates[`unreadCounts.${recipientId}`] = increment(1);
-  }
-  await updateDoc(doc(db, "dmThreads", threadId), updates);
-}
-
-export function subscribeDmThreads(
-  uid: string,
-  onData: (threads: DirectMessageThread[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(collection(db, "dmThreads"), where("participants", "array-contains", uid), limit(100));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as DirectMessageThread))
-        .sort((a, b) => (b.lastMessageAt || "").localeCompare(a.lastMessageAt || ""));
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export function subscribeDmMessages(
-  threadId: string,
-  onData: (messages: DirectMessage[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(
-    collection(db, "dmThreads", threadId, "messages"),
-    orderBy("createdAt", "asc"),
-    limit(200)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as DirectMessage)));
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export async function markDmThreadRead(
-  threadId: string,
-  uid: string,
-  messages: DirectMessage[]
-): Promise<void> {
-  const now = new Date().toISOString();
-  try {
-    await updateDoc(doc(db, "dmThreads", threadId), {
-      [`unreadCounts.${uid}`]: 0,
-      [`lastReadAt.${uid}`]: now,
-    });
-  } catch {
-    // Non-blocking if thread doc missing field
-  }
-  const unreadFromPeer = messages.filter(
-    (m) => m.senderId !== uid && !(Array.isArray(m.readBy) && m.readBy.includes(uid))
-  );
-  if (unreadFromPeer.length === 0) return;
-  try {
-    const batch = writeBatch(db);
-    for (const m of unreadFromPeer.slice(-40)) {
-      batch.update(doc(db, "dmThreads", threadId, "messages", m.id), {
-        readBy: arrayUnion(uid),
-      });
-    }
-    await batch.commit();
-  } catch {
-    // Fallback silently if message already deleted or offline
-  }
-}
-
-export async function deleteDmMessage(threadId: string, messageId: string): Promise<void> {
-  await deleteDoc(doc(db, "dmThreads", threadId, "messages", messageId));
-}
-
-// ==========================================
-// REPORTS, NOTIFICATIONS, ANNOUNCEMENTS & PLATFORM CONFIG
-// ==========================================
-export async function submitContentReport(report: import("../types").ContentReport): Promise<void> {
-  await setDoc(doc(db, "contentReports", report.id), clean(report));
-}
-
-export async function fetchContentReports(): Promise<import("../types").ContentReport[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "contentReports"), limit(200)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").ContentReport))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export async function updateContentReport(id: string, data: Record<string, any>): Promise<void> {
-  await updateDoc(doc(db, "contentReports", id), clean({ ...data, updatedAt: new Date().toISOString() }));
-}
-
-export async function fetchUserNotifications(uid: string): Promise<import("../types").AppNotification[]> {
-  try {
-    const q = query(collection(db, "notifications"), where("userId", "==", uid), limit(80));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").AppNotification))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export async function createNotification(notif: import("../types").AppNotification): Promise<void> {
-  try {
-    await setDoc(doc(db, "notifications", notif.id), clean(notif));
-  } catch {
-    // Non-blocking notification
-  }
-}
-
-export async function markNotificationRead(id: string): Promise<void> {
-  await updateDoc(doc(db, "notifications", id), { read: true });
-}
-
-export async function fetchAnnouncements(includeInactive = false): Promise<import("../types").Announcement[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "announcements"), limit(60)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").Announcement))
-      .filter((a) => includeInactive || a.isActive)
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export async function saveAnnouncement(ann: import("../types").Announcement): Promise<void> {
-  await setDoc(doc(db, "announcements", ann.id), clean(ann));
-}
-
-export async function deleteAnnouncement(id: string): Promise<void> {
-  await deleteDoc(doc(db, "announcements", id));
-}
-
-export async function fetchPlatformConfig(): Promise<import("../types").PlatformConfig> {
-  try {
-    const snap = await getDoc(doc(db, "platformConfig", "global"));
-    if (snap.exists()) return snap.data() as import("../types").PlatformConfig;
-  } catch {
-    // Fallback defaults
-  }
-  return {
-    studentUploadRetentionDays: 7,
-    maxStudentUploadMb: 15,
-    maxLibraryUploadMb: 25,
-    allowStudentCommunityPosting: true,
-    allowPrivateMessaging: true,
-    allowSharedResources: true,
-  };
-}
-
-export async function savePlatformConfig(cfg: import("../types").PlatformConfig): Promise<void> {
-  await setDoc(doc(db, "platformConfig", "global"), clean({ ...cfg, updatedAt: new Date().toISOString() }));
-}
-
-export async function deleteStudyGroupAdmin(groupId: string): Promise<void> {
-  await deleteDoc(doc(db, "studyGroups", groupId));
-}
-
-export async function deleteGroupMessage(groupId: string, messageId: string): Promise<void> {
-  await deleteDoc(doc(db, "studyGroups", groupId, "messages", messageId));
-}
-
-// ==========================================
-// COMMUNITY ATTACHMENTS (Express Disk Storage)
-// ==========================================
-export function isSafeHttpOrLocalUrl(url?: string): boolean {
-  if (!url || typeof url !== "string") return false;
-  return /^(\/|https?:\/\/)/i.test(url.trim());
-}
-
-export async function uploadCommunityAttachment(file: File): Promise<CommunityAttachment> {
-  const form = new FormData();
-  form.append("file", file);
-  const res = await fetch("/api/community-uploads/upload", {
-    method: "POST",
-    body: form,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data?.success === false) {
-    throw new Error(data?.error || "Failed to upload attachment.");
-  }
-  const uploaded = data?.file || data;
-  const mime = String(uploaded.mimeType || file.type || "application/octet-stream");
-  const isImage = uploaded.fileType === "image" || mime.startsWith("image/");
-  return {
-    id: makeDocId("att"),
-    fileName: String(uploaded.originalName || uploaded.fileName || file.name),
-    storedFileName: String(uploaded.storedFileName || ""),
-    fileUrl: String(uploaded.fileUrl || ""),
-    fileType: isImage ? "image" : "file",
-    mimeType: mime,
-    sizeBytes: Number(uploaded.size ?? uploaded.fileSizeBytes ?? file.size ?? 0),
-    uploadedBy: auth.currentUser?.uid || "",
-    uploadedAt: new Date().toISOString(),
-  };
-}
-
-export async function deleteCommunityAttachment(storedFileName: string): Promise<void> {
-  if (!storedFileName) return;
-  const headers: Record<string, string> = {};
-  const token = await auth.currentUser?.getIdToken().catch(() => null);
-  if (token) headers.Authorization = `Bearer ${token}`;
-  await fetch(`/api/community-uploads/files/${encodeURIComponent(storedFileName)}`, {
-    method: "DELETE",
-    headers,
-  }).catch(() => {});
-}
-
-// ==========================================
-// REAL-TIME STUDY GROUPS, MEMBERSHIPS, ANNOUNCEMENTS & INVITATIONS
-// ==========================================
-export function subscribeStudyGroups(
-  onData: (groups: StudyGroup[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(collection(db, "studyGroups"), limit(150));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as StudyGroup))
-        .sort((a, b) => (b.updatedAt || b.createdAt || "").localeCompare(a.updatedAt || a.createdAt || ""));
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export function subscribeGroupMessages(
-  groupId: string,
-  onData: (messages: GroupMessage[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(
-    collection(db, "studyGroups", groupId, "messages"),
-    orderBy("createdAt", "asc"),
-    limit(200)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as GroupMessage)));
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export async function updateStudyGroup(groupId: string, data: Partial<StudyGroup>): Promise<void> {
-  await updateDoc(doc(db, "studyGroups", groupId), clean({ ...data, updatedAt: new Date().toISOString() }));
-}
-
-export async function deleteStudyGroup(groupId: string): Promise<void> {
-  await deleteDoc(doc(db, "studyGroups", groupId));
-}
-
-export async function fetchGroupMembershipsForUser(uid: string): Promise<GroupMembership[]> {
-  try {
-    const q = query(collection(db, "groupMemberships"), where("userId", "==", uid), limit(150));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as GroupMembership));
-  } catch {
-    return [];
-  }
-}
-
-export function subscribeGroupMembershipsForUser(
-  uid: string,
-  onData: (memberships: GroupMembership[]) => void
-): () => void {
-  const q = query(collection(db, "groupMemberships"), where("userId", "==", uid), limit(150));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as GroupMembership)));
-    },
-    () => onData([])
-  );
-}
-
-export function subscribeGroupMembershipsForGroup(
-  groupId: string,
-  onData: (memberships: GroupMembership[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(collection(db, "groupMemberships"), where("groupId", "==", groupId), limit(250));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as GroupMembership))
-        .sort((a, b) => (a.joinedAt || "").localeCompare(b.joinedAt || ""));
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export async function saveGroupMembership(membership: GroupMembership): Promise<void> {
-  await setDoc(doc(db, "groupMemberships", membership.id), clean(membership));
-}
-
-export async function updateGroupMembership(
-  membershipId: string,
-  data: Partial<GroupMembership>
-): Promise<void> {
-  await updateDoc(doc(db, "groupMemberships", membershipId), clean({ ...data, updatedAt: new Date().toISOString() }));
-}
-
-export async function deleteGroupMembership(membershipId: string): Promise<void> {
-  await deleteDoc(doc(db, "groupMemberships", membershipId));
-}
-
-export function subscribeGroupAnnouncements(
-  groupId: string,
-  onData: (items: GroupAnnouncement[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(
-    collection(db, "studyGroups", groupId, "announcements"),
-    orderBy("createdAt", "desc"),
-    limit(100)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as GroupAnnouncement)));
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export async function saveGroupAnnouncement(
-  groupId: string,
-  ann: GroupAnnouncement
-): Promise<void> {
-  await setDoc(doc(db, "studyGroups", groupId, "announcements", ann.id), clean(ann));
-}
-
-export async function deleteGroupAnnouncement(groupId: string, annId: string): Promise<void> {
-  await deleteDoc(doc(db, "studyGroups", groupId, "announcements", annId));
-}
-
-export function subscribeGroupInvitationsForUser(
-  uid: string,
-  onData: (invites: GroupInvitation[]) => void
-): () => void {
-  const q = query(collection(db, "groupInvitations"), where("inviteeId", "==", uid), limit(100));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as GroupInvitation))
-        .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-      onData(list);
-    },
-    () => onData([])
-  );
-}
-
-export async function saveGroupInvitation(invite: GroupInvitation): Promise<void> {
-  await setDoc(doc(db, "groupInvitations", invite.id), clean(invite));
-}
-
-export async function updateGroupInvitation(
-  inviteId: string,
-  status: GroupInvitation["status"]
-): Promise<void> {
-  await updateDoc(doc(db, "groupInvitations", inviteId), {
-    status,
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export async function deleteGroupInvitation(inviteId: string): Promise<void> {
-  await deleteDoc(doc(db, "groupInvitations", inviteId));
-}
-
-// ==========================================
-// COMMUNITY SESSIONS, REGISTRATIONS & Q&A
-// ==========================================
-export function getEffectiveSessionStatus(session: CommunitySession): CommunitySession["status"] {
-  if (session.status === "cancelled") return "cancelled";
-  if (session.status === "completed") return "completed";
-  const start = new Date(session.scheduledAt).getTime();
-  if (!Number.isFinite(start)) return session.status || "upcoming";
-  const end = start + Math.max(15, Number(session.durationMinutes) || 60) * 60 * 1000;
-  const now = Date.now();
-  if (session.status === "live") {
-    return now > end ? "completed" : "live";
-  }
-  if (now >= start && now <= end) return "live";
-  if (now > end) return "completed";
-  return "upcoming";
-}
-
-export async function fetchCommunitySessions(): Promise<CommunitySession[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "communitySessions"), limit(150)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as CommunitySession))
-      .sort((a, b) => (a.scheduledAt || "").localeCompare(b.scheduledAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export function subscribeCommunitySessions(
-  onData: (sessions: CommunitySession[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  const q = query(collection(db, "communitySessions"), limit(150));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as CommunitySession))
-        .sort((a, b) => (a.scheduledAt || "").localeCompare(b.scheduledAt || ""));
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export async function saveCommunitySession(session: CommunitySession): Promise<void> {
-  await setDoc(doc(db, "communitySessions", session.id), clean(session));
-}
-
-export async function updateCommunitySession(
-  sessionId: string,
-  data: Partial<CommunitySession>
-): Promise<void> {
-  await updateDoc(doc(db, "communitySessions", sessionId), clean({ ...data, updatedAt: new Date().toISOString() }));
-}
-
-export async function deleteCommunitySession(sessionId: string): Promise<void> {
-  await deleteDoc(doc(db, "communitySessions", sessionId));
-}
-
-export async function fetchSessionRegistrationsForUser(uid: string): Promise<SessionRegistration[]> {
-  try {
-    const q = query(collection(db, "sessionRegistrations"), where("userId", "==", uid), limit(150));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SessionRegistration));
-  } catch {
-    return [];
-  }
-}
-
-export function subscribeSessionRegistrationsForUser(
-  uid: string,
-  onData: (regs: SessionRegistration[]) => void
-): () => void {
-  const q = query(collection(db, "sessionRegistrations"), where("userId", "==", uid), limit(150));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SessionRegistration)));
-    },
-    () => onData([])
-  );
-}
-
-export function subscribeSessionRegistrationsForSession(
-  sessionId: string,
-  onData: (regs: SessionRegistration[]) => void
-): () => void {
-  const q = query(collection(db, "sessionRegistrations"), where("sessionId", "==", sessionId), limit(300));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SessionRegistration)));
-    },
-    () => onData([])
-  );
-}
-
-export async function fetchAllSessionRegistrations(): Promise<SessionRegistration[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "sessionRegistrations"), limit(500)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SessionRegistration));
-  } catch {
-    return [];
-  }
-}
-
-export async function saveSessionRegistration(reg: SessionRegistration): Promise<void> {
-  await setDoc(doc(db, "sessionRegistrations", reg.id), clean(reg));
-}
-
-export async function updateSessionRegistration(
-  regId: string,
-  data: Partial<SessionRegistration>
-): Promise<void> {
-  await updateDoc(doc(db, "sessionRegistrations", regId), clean(data));
-}
-
-export async function deleteSessionRegistration(regId: string): Promise<void> {
-  await deleteDoc(doc(db, "sessionRegistrations", regId));
-}
-
-export function subscribeSessionDiscussions(
-  sessionId: string,
-  onData: (items: SessionDiscussionMessage[]) => void
-): () => void {
-  const q = query(
-    collection(db, "communitySessions", sessionId, "discussions"),
-    orderBy("createdAt", "asc"),
-    limit(200)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SessionDiscussionMessage)));
-    },
-    () => onData([])
-  );
-}
-
-export async function sendSessionDiscussion(
-  sessionId: string,
-  msg: SessionDiscussionMessage
-): Promise<void> {
-  await setDoc(doc(db, "communitySessions", sessionId, "discussions", msg.id), clean(msg));
-}
-
-export async function deleteSessionDiscussion(sessionId: string, msgId: string): Promise<void> {
-  await deleteDoc(doc(db, "communitySessions", sessionId, "discussions", msgId));
-}
-
-// ==========================================
-// MODERATION RECORDS & REAL-TIME NOTIFICATIONS
-// ==========================================
-export async function saveModerationRecord(record: ModerationRecord): Promise<void> {
-  await setDoc(doc(db, "moderationRecords", record.id), clean(record));
-}
-
-export async function fetchModerationRecords(): Promise<ModerationRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "moderationRecords"), limit(200)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as ModerationRecord))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
-}
-
-export function subscribeUserNotifications(
-  uid: string,
-  onData: (items: AppNotification[]) => void
-): () => void {
-  const q = query(collection(db, "notifications"), where("userId", "==", uid), limit(80));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as AppNotification))
-        .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-      onData(list);
-    },
-    () => onData([])
-  );
-}
-
-export function subscribeDiscussions(
-  onData: (items: import("../types").CommunityDiscussion[]) => void,
-  courseCode?: string,
-  includeHidden = false
-): () => void {
-  const q = courseCode && courseCode !== "ALL"
-    ? query(collection(db, "discussions"), where("courseCode", "==", courseCode), limit(150))
-    : query(collection(db, "discussions"), limit(150));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) } as import("../types").CommunityDiscussion))
-        .filter((d) => includeHidden || d.status === "active")
-        .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-      onData(list);
-    },
-    () => onData([])
-  );
-}
-
-// ==========================================
-// GLOBAL CRUD UPDATE / DELETE HELPERS
-// ==========================================
-export async function updateDmMessageText(threadId: string, messageId: string, newText: string): Promise<void> {
-  await updateDoc(doc(db, "dmThreads", threadId, "messages", messageId), {
-    text: newText.trim().slice(0, 2500),
-    edited: true,
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export async function deleteDmThread(threadId: string): Promise<void> {
-  try {
-    const msgs = await getDocs(query(collection(db, "dmThreads", threadId, "messages"), limit(200)));
-    if (!msgs.empty) {
-      const batch = writeBatch(db);
-      msgs.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-    }
-  } catch {
-    // Continue deleting parent thread
-  }
-  await deleteDoc(doc(db, "dmThreads", threadId));
-}
-
-export async function updateGroupMessageText(groupId: string, messageId: string, newText: string): Promise<void> {
-  await updateDoc(doc(db, "studyGroups", groupId, "messages", messageId), {
-    text: newText.trim().slice(0, 2500),
-    edited: true,
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export async function updateGroupAnnouncement(
-  groupId: string,
-  annId: string,
-  data: Partial<GroupAnnouncement>
-): Promise<void> {
-  await updateDoc(doc(db, "studyGroups", groupId, "announcements", annId), clean(data));
-}
-
-export async function updateSessionDiscussionText(
-  sessionId: string,
-  msgId: string,
-  newText: string
-): Promise<void> {
-  await updateDoc(doc(db, "communitySessions", sessionId, "discussions", msgId), {
-    text: newText.trim().slice(0, 2000),
-    edited: true,
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export async function transferGroupOwnership(
-  groupId: string,
-  previousOwnerId: string,
-  newOwnerId: string,
-  newOwnerName: string
-): Promise<void> {
-  const now = new Date().toISOString();
-  await updateDoc(doc(db, "studyGroups", groupId), {
-    creatorId: newOwnerId,
-    creatorName: newOwnerName,
-    adminIds: arrayUnion(newOwnerId),
-    updatedAt: now,
-  });
-  await updateDoc(doc(db, "groupMemberships", `${groupId}_${newOwnerId}`), {
-    role: "admin",
-    status: "active",
-    updatedAt: now,
-  }).catch(() => {});
-  await updateDoc(doc(db, "groupMemberships", `${groupId}_${previousOwnerId}`), {
-    role: "member",
-    updatedAt: now,
-  }).catch(() => {});
-}
-
-export async function deleteUserNotification(id: string): Promise<void> {
-  await deleteDoc(doc(db, "notifications", id));
+  trackFirestoreDelete("studentUploads", 1);
+  if (uid) invalidateCacheKey(userCacheKey(uid, "studentUploads"));
 }
 
 export async function updateStudentUploadMeta(
   id: string,
-  data: { title?: string; courseCode?: string }
+  data: { title?: string; courseCode?: string },
+  uid?: string
 ): Promise<void> {
   await updateDoc(
     doc(db, "studentUploads", id),
@@ -2208,28 +1838,144 @@ export async function updateStudentUploadMeta(
       updatedAt: new Date().toISOString(),
     })
   );
+  trackFirestoreWrite("studentUploads", 1);
+  if (uid) invalidateCacheKey(userCacheKey(uid, "studentUploads"));
 }
 
-export async function deleteModerationRecord(id: string): Promise<void> {
-  await deleteDoc(doc(db, "moderationRecords", id));
+// ==========================================
+// NOTIFICATIONS (ONE-TIME LAZY FETCH, NO REAL-TIME LISTENER)
+// ==========================================
+export async function fetchUserNotifications(uid: string, forceRefresh = false): Promise<AppNotification[]> {
+  const key = userCacheKey(uid, "notifications");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(collection(db, "notifications"), where("userId", "==", uid), limit(40));
+        const snap = await getDocs(q);
+        trackFirestoreRead("notifications", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as AppNotification))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.NOTIFICATIONS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("notifications", v.length || 1),
+    }
+  );
 }
 
-export async function deleteContentReport(id: string): Promise<void> {
-  await deleteDoc(doc(db, "contentReports", id));
+export async function markNotificationRead(id: string, uid?: string): Promise<void> {
+  await updateDoc(doc(db, "notifications", id), { read: true });
+  trackFirestoreWrite("notifications", 1);
+  if (uid) invalidateCacheKey(userCacheKey(uid, "notifications"));
 }
 
-export async function deleteChallenge(id: string): Promise<void> {
-  await deleteDoc(doc(db, "challenges", id));
+export async function deleteUserNotification(id: string, uid?: string): Promise<void> {
+  await deleteDoc(doc(db, "notifications", id));
+  trackFirestoreDelete("notifications", 1);
+  if (uid) invalidateCacheKey(userCacheKey(uid, "notifications"));
 }
 
-export async function adminDeleteUserRecord(targetUid: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, "admins", targetUid)).catch(() => {});
-    await deleteDoc(doc(db, "moderators", targetUid)).catch(() => {});
-    await deleteDoc(doc(db, "users", targetUid));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `users/${targetUid}`);
+export async function batchMarkNotificationsRead(ids: string[], uid?: string): Promise<void> {
+  if (ids.length === 0) return;
+  const batch = writeBatch(db);
+  for (const id of ids.slice(0, 400)) {
+    batch.update(doc(db, "notifications", id), { read: true });
   }
+  await batch.commit();
+  trackFirestoreWrite("notifications", Math.min(ids.length, 400));
+  if (uid) invalidateCacheKey(userCacheKey(uid, "notifications"));
+}
+
+export async function batchDeleteNotifications(ids: string[], uid?: string): Promise<void> {
+  if (ids.length === 0) return;
+  const batch = writeBatch(db);
+  for (const id of ids.slice(0, 400)) {
+    batch.delete(doc(db, "notifications", id));
+  }
+  await batch.commit();
+  trackFirestoreDelete("notifications", Math.min(ids.length, 400));
+  if (uid) invalidateCacheKey(userCacheKey(uid, "notifications"));
+}
+
+// ==========================================
+// ANNOUNCEMENTS & PLATFORM CONFIG (CACHED)
+// ==========================================
+export async function fetchAnnouncements(includeInactive = false, forceRefresh = false): Promise<Announcement[]> {
+  const key = includeInactive ? "announcements:all" : "announcements:active";
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "announcements"), limit(30)));
+        trackFirestoreRead("announcements", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as Announcement))
+          .filter((a) => includeInactive || a.isActive)
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.ANNOUNCEMENTS,
+      forceRefresh,
+      persistInSession: !includeInactive,
+      onCacheHit: (v) => trackCacheHit("announcements", v.length || 1),
+    }
+  );
+}
+
+export async function saveAnnouncement(ann: Announcement): Promise<void> {
+  await setDoc(doc(db, "announcements", ann.id), clean(ann));
+  trackFirestoreWrite("announcements", 1);
+  invalidateCachePrefix("announcements:");
+}
+
+export async function deleteAnnouncement(id: string): Promise<void> {
+  await deleteDoc(doc(db, "announcements", id));
+  trackFirestoreDelete("announcements", 1);
+  invalidateCachePrefix("announcements:");
+}
+
+export async function fetchPlatformConfig(forceRefresh = false): Promise<PlatformConfig> {
+  return cachedFetch(
+    "config:platform",
+    async () => {
+      try {
+        const snap = await getDoc(doc(db, "platformConfig", "global"));
+        trackFirestoreRead("platformConfig", 1);
+        if (snap.exists()) return snap.data() as PlatformConfig;
+      } catch {
+        // Fallback defaults
+      }
+      return {
+        studentUploadRetentionDays: 7,
+        maxStudentUploadMb: 15,
+        maxLibraryUploadMb: 25,
+        allowStudentCommunityPosting: false,
+        allowPrivateMessaging: false,
+        allowSharedResources: false,
+      };
+    },
+    {
+      ttlMs: TTL.CONFIG,
+      forceRefresh,
+      persistInSession: true,
+      onCacheHit: () => trackCacheHit("platformConfig", 1),
+    }
+  );
+}
+
+export async function savePlatformConfig(cfg: PlatformConfig): Promise<void> {
+  await setDoc(doc(db, "platformConfig", "global"), clean({ ...cfg, updatedAt: new Date().toISOString() }));
+  trackFirestoreWrite("platformConfig", 1);
+  invalidateCacheKey("config:platform");
 }
 
 // ==========================================
@@ -2254,142 +2000,116 @@ export async function savePracticeChallengeAttempt(attempt: PracticeChallengeAtt
         createdAt: attempt.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("practiceChallengeAttempts", 1);
+    invalidateCacheKey(userCacheKey(attempt.userId, "practiceChallenges"));
   } catch (e) {
     handleFirestoreError(e, OperationType.CREATE, `practiceChallengeAttempts/${attempt.id}`);
   }
 }
 
-export async function fetchPracticeChallengeAttempts(uid: string): Promise<PracticeChallengeAttempt[]> {
-  try {
-    const q = query(
-      collection(db, "practiceChallengeAttempts"),
-      where("userId", "==", uid),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as PracticeChallengeAttempt))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "practiceChallengeAttempts");
-  }
-}
-
-// ==========================================
-// PEER / VOLUNTEER TUTORING HELP REQUESTS
-// ==========================================
-export async function fetchTutorHelpRequests(courseCode?: string): Promise<TutorHelpRequest[]> {
-  try {
-    const constraints: any[] = [];
-    if (courseCode && courseCode !== "ALL") {
-      constraints.push(where("courseCode", "==", courseCode.trim().toUpperCase()));
+export async function fetchPracticeChallengeAttempts(
+  uid: string,
+  forceRefresh = false
+): Promise<PracticeChallengeAttempt[]> {
+  const key = userCacheKey(uid, "practiceChallenges");
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const q = query(
+          collection(db, "practiceChallengeAttempts"),
+          where("userId", "==", uid),
+          limit(60)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreRead("practiceChallengeAttempts", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as PracticeChallengeAttempt))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.LIST, "practiceChallengeAttempts");
+      }
+    },
+    {
+      ttlMs: TTL.ATTEMPTS,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("practiceChallengeAttempts", v.length || 1),
     }
-    constraints.push(limit(100));
-    const snap = await getDocs(query(collection(db, "tutorHelpRequests"), ...constraints));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as TutorHelpRequest))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.LIST, "tutorHelpRequests");
-  }
-}
-
-export async function saveTutorHelpRequest(req: TutorHelpRequest): Promise<void> {
-  try {
-    const now = new Date().toISOString();
-    await setDoc(
-      doc(db, "tutorHelpRequests", req.id),
-      clean({
-        userId: req.userId,
-        userName: req.userName.slice(0, 120),
-        courseCode: req.courseCode.trim().toUpperCase().slice(0, 40),
-        topic: req.topic.trim().slice(0, 160),
-        details: req.details.trim().slice(0, 1500),
-        status: req.status || "open",
-        helperId: req.helperId || undefined,
-        helperName: req.helperName ? req.helperName.slice(0, 120) : undefined,
-        createdAt: req.createdAt || now,
-        updatedAt: now,
-      })
-    );
-  } catch (e) {
-    handleFirestoreError(e, OperationType.WRITE, `tutorHelpRequests/${req.id}`);
-  }
-}
-
-export async function updateTutorHelpRequest(id: string, data: Partial<TutorHelpRequest>): Promise<void> {
-  try {
-    await updateDoc(
-      doc(db, "tutorHelpRequests", id),
-      clean({
-        ...data,
-        updatedAt: new Date().toISOString(),
-      })
-    );
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `tutorHelpRequests/${id}`);
-  }
-}
-
-export async function deleteTutorHelpRequest(id: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, "tutorHelpRequests", id));
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `tutorHelpRequests/${id}`);
-  }
+  );
 }
 
 // ==========================================
-// ADMIN ANALYTICS (CAPPED QUERIES)
+// ADMIN ANALYTICS (CAPPED & CACHED)
 // ==========================================
-export async function fetchAdminQuizAttempts(maxLimit = 200): Promise<QuizAttempt[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "quizAttempts"), limit(maxLimit)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as QuizAttempt));
-  } catch {
-    return [];
-  }
+export async function fetchAdminQuizAttempts(maxLimit = 100, forceRefresh = false): Promise<QuizAttempt[]> {
+  const key = `admin:attempts:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "quizAttempts"), limit(maxLimit)));
+        trackFirestoreRead("quizAttempts", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as QuizAttempt));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("quizAttempts", v.length || 1),
+    }
+  );
 }
 
-export async function fetchAdminChallengeSubmissions(maxLimit = 200): Promise<ChallengeSubmission[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "challengeSubmissions"), limit(maxLimit)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as ChallengeSubmission));
-  } catch {
-    return [];
-  }
-}
-
-export async function fetchAdminStudyGroupsCount(): Promise<number> {
-  try {
-    const snap = await getDocs(query(collection(db, "studyGroups"), limit(500)));
-    return snap.size;
-  } catch {
-    return 0;
-  }
-}
-
-export async function fetchAdminDiscussionsCount(): Promise<number> {
-  try {
-    const snap = await getDocs(query(collection(db, "discussions"), limit(500)));
-    return snap.size;
-  } catch {
-    return 0;
-  }
+export async function fetchAdminChallengeSubmissions(
+  maxLimit = 100,
+  forceRefresh = false
+): Promise<ChallengeSubmission[]> {
+  const key = `admin:challengeSubs:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "challengeSubmissions"), limit(maxLimit)));
+        trackFirestoreRead("challengeSubmissions", snap.docs.length);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as ChallengeSubmission));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("challengeSubmissions", v.length || 1),
+    }
+  );
 }
 
 // ==========================================
 // SEMANTIC DEDUPLICATION GOVERNANCE, BACKUPS & ROLLBACK
 // ==========================================
-export async function fetchDedupReviews(maxLimit = 250): Promise<DedupReviewRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "dedupReviews"), limit(maxLimit)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as DedupReviewRecord))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
+export async function fetchDedupReviews(maxLimit = 200, forceRefresh = false): Promise<DedupReviewRecord[]> {
+  const key = `admin:dedupReviews:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "dedupReviews"), limit(maxLimit)));
+        trackFirestoreRead("dedupReviews", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as DedupReviewRecord))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("dedupReviews", v.length || 1),
+    }
+  );
 }
 
 export async function saveDedupReview(record: DedupReviewRecord): Promise<void> {
@@ -2411,20 +2131,34 @@ export async function saveDedupReview(record: DedupReviewRecord): Promise<void> 
         createdAt: record.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("dedupReviews", 1);
+    invalidateCachePrefix("admin:dedupReviews:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `dedupReviews/${record.id}`);
   }
 }
 
-export async function fetchDedupExclusions(maxLimit = 500): Promise<DedupExclusionRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "dedupExclusions"), limit(maxLimit)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as DedupExclusionRecord))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
+export async function fetchDedupExclusions(maxLimit = 400, forceRefresh = false): Promise<DedupExclusionRecord[]> {
+  const key = `admin:dedupExclusions:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "dedupExclusions"), limit(maxLimit)));
+        trackFirestoreRead("dedupExclusions", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as DedupExclusionRecord))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("dedupExclusions", v.length || 1),
+    }
+  );
 }
 
 export async function saveDedupExclusion(record: DedupExclusionRecord): Promise<void> {
@@ -2444,6 +2178,8 @@ export async function saveDedupExclusion(record: DedupExclusionRecord): Promise<
         createdAt: record.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("dedupExclusions", 1);
+    invalidateCachePrefix("admin:dedupExclusions:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `dedupExclusions/${record.id}`);
   }
@@ -2452,20 +2188,34 @@ export async function saveDedupExclusion(record: DedupExclusionRecord): Promise<
 export async function deleteDedupExclusion(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, "dedupExclusions", id));
+    trackFirestoreDelete("dedupExclusions", 1);
+    invalidateCachePrefix("admin:dedupExclusions:");
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, `dedupExclusions/${id}`);
   }
 }
 
-export async function fetchQuestionBackups(maxLimit = 200): Promise<QuestionBackupSnapshot[]> {
-  try {
-    const snap = await getDocs(query(collection(db, "questionBackups"), limit(maxLimit)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as any) } as QuestionBackupSnapshot))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch {
-    return [];
-  }
+export async function fetchQuestionBackups(maxLimit = 150, forceRefresh = false): Promise<QuestionBackupSnapshot[]> {
+  const key = `admin:questionBackups:${maxLimit}`;
+  return cachedFetch(
+    key,
+    async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "questionBackups"), limit(maxLimit)));
+        trackFirestoreRead("questionBackups", snap.docs.length);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as QuestionBackupSnapshot))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      } catch {
+        return [];
+      }
+    },
+    {
+      ttlMs: TTL.ADMIN_LIST,
+      forceRefresh,
+      onCacheHit: (v) => trackCacheHit("questionBackups", v.length || 1),
+    }
+  );
 }
 
 export async function saveQuestionBackup(snapshot: QuestionBackupSnapshot): Promise<void> {
@@ -2484,6 +2234,8 @@ export async function saveQuestionBackup(snapshot: QuestionBackupSnapshot): Prom
         createdAt: snapshot.createdAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("questionBackups", 1);
+    invalidateCachePrefix("admin:questionBackups:");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `questionBackups/${snapshot.id}`);
   }
@@ -2525,19 +2277,35 @@ export async function restoreQuestionBackup(
       })
     );
     await batch.commit();
+    trackFirestoreWrite(targetCol, 3);
+    invalidateCachePrefix("questions:");
+    invalidateCachePrefix("englishQuestions:");
+    invalidateCachePrefix("admin:questionBackups:");
+    invalidateCacheKey("admin:auditLogs");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `questionBackups/restore/${snapshot.id}`);
   }
 }
 
-export async function fetchDedupSettingsDoc(): Promise<DedupSettingsRecord | null> {
-  try {
-    const snap = await getDoc(doc(db, "dedupSettings", "global"));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as any) } as DedupSettingsRecord;
-  } catch {
-    return null;
-  }
+export async function fetchDedupSettingsDoc(forceRefresh = false): Promise<DedupSettingsRecord | null> {
+  return cachedFetch(
+    "config:dedupSettings",
+    async () => {
+      try {
+        const snap = await getDoc(doc(db, "dedupSettings", "global"));
+        trackFirestoreRead("dedupSettings", 1);
+        if (!snap.exists()) return null;
+        return { id: snap.id, ...(snap.data() as any) } as DedupSettingsRecord;
+      } catch {
+        return null;
+      }
+    },
+    {
+      ttlMs: TTL.CONFIG,
+      forceRefresh,
+      onCacheHit: () => trackCacheHit("dedupSettings", 1),
+    }
+  );
 }
 
 export async function saveDedupSettingsDoc(settings: DedupSettingsRecord): Promise<void> {
@@ -2555,8 +2323,9 @@ export async function saveDedupSettingsDoc(settings: DedupSettingsRecord): Promi
         updatedAt: settings.updatedAt || new Date().toISOString(),
       })
     );
+    trackFirestoreWrite("dedupSettings", 1);
+    invalidateCacheKey("config:dedupSettings");
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, "dedupSettings/global");
   }
 }
-

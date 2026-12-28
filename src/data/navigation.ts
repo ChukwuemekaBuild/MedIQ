@@ -18,8 +18,6 @@ export interface NavItem {
     | "analytics"
     | "planner"
     | "notes"
-    | "groups"
-    | "community"
     | "clinical"
     | "admin";
 }
@@ -158,26 +156,10 @@ export const NAV_SECTIONS: NavSection[] = [
   },
   {
     id: "improve",
-    title: "Community & Support",
-    subtitle: "Collaborate with peers",
+    title: "Specialist Tools",
+    subtitle: "Clinical & practice hub",
     accentClass: "text-emerald-600 dark:text-emerald-400",
     items: [
-      {
-        id: "community",
-        label: "Community",
-        shortLabel: "Community",
-        description: "Feed, chats, sessions & peer tutoring",
-        pillar: "learn",
-        iconName: "community",
-      },
-      {
-        id: "study-groups",
-        label: "Study Groups",
-        shortLabel: "Groups",
-        description: "Collaborate with classmates",
-        pillar: "improve",
-        iconName: "groups",
-      },
       {
         id: "practitioner-dashboard",
         label: "Clinical Hub",

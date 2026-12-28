@@ -147,7 +147,7 @@ export const NotesAndResources: React.FC<NotesAndResourcesProps> = ({ onOpenAuth
   const handleDeleteNote = async (id: string) => {
     setErrorMsg("");
     try {
-      await deleteNote(id);
+      await deleteNote(id, firebaseUser?.uid);
       setConfirmDeleteId(null);
       setNotes((prev) => {
         const next = prev.filter((n) => n.id !== id);

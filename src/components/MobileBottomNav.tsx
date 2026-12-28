@@ -1,5 +1,5 @@
 import React from "react";
-import { BookOpen, ClipboardCheck, Home, MessageSquare, User } from "lucide-react";
+import { BookOpen, Brain, ClipboardCheck, Home, User } from "lucide-react";
 
 interface MobileBottomNavProps {
   currentTab: string;
@@ -23,13 +23,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     "flashcards",
     "analytics",
     "study-planner",
-    "ai-tutor",
     "explore",
     "question-generator",
     "notes-resources",
     "practitioner-dashboard",
   ].includes(currentTab);
-  const isCommunity = ["community", "study-groups"].includes(currentTab);
+  const isTutor = currentTab === "ai-tutor";
 
   const navigate = (tab: string) => {
     onSelectTab(tab);
@@ -59,11 +58,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       onClick: () => navigate("course-library"),
     },
     {
-      id: "community",
-      label: "Community",
-      active: isCommunity && !isProfileOpen,
-      icon: MessageSquare,
-      onClick: () => navigate("community"),
+      id: "tutor",
+      label: "AI Tutor",
+      active: isTutor && !isProfileOpen,
+      icon: Brain,
+      onClick: () => navigate("ai-tutor"),
     },
     {
       id: "profile",

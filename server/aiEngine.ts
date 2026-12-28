@@ -20,8 +20,7 @@ import {
 } from "./ai/types";
 import { getAdapter } from "./ai/adapters";
 import { ProviderRequestError, extractRetryAfterFromText, isRateLimitText } from "./ai/adapters/base";
-import { safeFetchJson } from "./ai/adapters/openaiCompatibleAdapter";
-import { validateOllamaUrl } from "./ai/security";
+import { clearProviderTokenBudget, safeFetchJson } from "./ai/adapters/openaiCompatibleAdapter";
 import {
   checkFreeModelEligibility,
   estimateCloudflareNeurons,
@@ -32,6 +31,7 @@ import {
   verifyOpenRouterFreeModels,
 } from "./ai/freePolicy";
 import {
+  DEFAULT_AI_TIMEOUTS,
   addSafetyAlert,
   clearSafetyAlerts,
   getEngineSettings,
@@ -54,8 +54,9 @@ import {
   toSafeProviderView,
 } from "./ai/store";
 import { redactSecretFromText } from "./ai/security";
+import { ProviderTimeoutError, isTimeoutError } from "./ai/adapters/base";
 
-export { FREE_ONLY_MODE, MONTHLY_EXPENDITURE_NAIRA, ALL_AI_TASKS, getEngineSettings };
+export { FREE_ONLY_MODE, MONTHLY_EXPENDITURE_NAIRA, ALL_AI_TASKS, getEngineSettings, isTimeoutError };
 
 // Backward-compatible exports used by server.ts
 export const MODEL_FLASH_LITE = "gemini-3.5-flash-lite" as const;
@@ -66,18 +67,21 @@ export const APPROVED_MODEL_SET = new Set<string>(APPROVED_MODELS);
 export type AiFeatureKey = AiTaskKey;
 
 export const FRIENDLY_AI_UNAVAILABLE_MESSAGE =
-  "AI features are temporarily unavailable because all free-tier providers are currently busy, unconfigured, or have reached their free quota. Your question banks, CBT exams, flashcards, saved notes, courses, and community features continue working normally.";
+  "AI features are temporarily unavailable because all free-tier providers are currently busy, unconfigured, or have reached their free quota. Your question banks, CBT exams, flashcards, saved notes, and courses continue working normally.";
+
+export const FRIENDLY_AI_TIMEOUT_MESSAGE =
+  "AI generation took too long to respond and timed out. Please try again in a moment — your question banks, CBT exams, flashcards, saved notes, and courses continue working normally.";
 
 export const MODEL_METADATA: Record<string, { label: string; tier: "routine" | "reasoning"; notes: string }> = {
   [MODEL_FLASH_LITE]: {
     label: "Gemini 3.5 Flash-Lite (Free Tier)",
     tier: "routine",
-    notes: "Preferred for high-volume batch generation, flashcards, summaries, and explanations.",
+    notes: "Primary default for high-volume batch generation, AI Tutor, AI Explore, flashcards, summaries, and explanations.",
   },
   [MODEL_HELIUM]: {
     label: "Gemini Helium (Free Tier)",
     tier: "reasoning",
-    notes: "Preferred for advanced tutoring, grounded academic research, textbook OCR, and visual analysis (20 RPD cap).",
+    notes: "Optional heavy-reasoning model for textbook OCR and deep document/vision analysis (20 RPD cap).",
   },
 };
 
@@ -312,8 +316,14 @@ export function resolvePreferredModel(feature: AiTaskKey): string {
 const modelCooldownUntil = new Map<string, number>();
 const providerRpmBuckets = new Map<string, { count: number; resetAt: number }>();
 
+const SEARCH_GROUNDING_COOLDOWN_TAG = "__search_grounding__";
+
 function cooldownKey(providerId: string, model?: string) {
   return model ? `${providerId}:${model}` : providerId;
+}
+
+function searchGroundingCooldownKey(providerId: string) {
+  return `${providerId}:${SEARCH_GROUNDING_COOLDOWN_TAG}`;
 }
 
 export function isRateLimitError(error: any): boolean {
@@ -329,25 +339,41 @@ export function extractRetryDelay(error: any): string | null {
   return extractRetryAfterFromText(msg) || null;
 }
 
-function parseRetryDelayMs(retryStr: string | null): number {
-  if (!retryStr) return 10 * 60 * 1000;
+function parseRetryDelayMs(retryStr: string | null, errText = ""): number {
+  const isQuotaExhaustedErr = /per\s*day|daily|monthly|exceeded your current quota|billing|neuron/i.test(errText);
+  const defaultCooldownMs = isQuotaExhaustedErr ? 10 * 60 * 1000 : 45_000;
+
+  if (!retryStr) return defaultCooldownMs;
+  const trimmed = retryStr.trim();
   let ms = 0;
-  const h = retryStr.match(/(\d+(?:\.\d+)?)h/i);
-  const m = retryStr.match(/(\d+(?:\.\d+)?)m/i);
-  const s = retryStr.match(/(\d+(?:\.\d+)?)s/i);
-  if (h) ms += parseFloat(h[1]) * 3600_000;
+  const h = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:h|hours?)\b/i);
+  const m = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:m(?!s)|minutes?)\b/i);
+  const msPart = trimmed.match(/(\d+(?:\.\d+)?)\s*ms\b/i);
+  const s = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:s|seconds?)\b/i);
+  if (h) ms += parseFloat(h[1]) * 3_600_000;
   if (m) ms += parseFloat(m[1]) * 60_000;
-  if (s) ms += parseFloat(s[1]) * 1000;
-  if (ms <= 0 && /^\d+$/.test(retryStr.trim())) ms = Number(retryStr.trim()) * 1000;
-  if (ms <= 0) return 10 * 60 * 1000;
-  // Cap cooldown at 6h so exhausted free quotas stay paused
-  return Math.min(ms, 6 * 3600_000);
+  if (msPart) ms += parseFloat(msPart[1]);
+  if (s) ms += parseFloat(s[1]) * 1_000;
+
+  if (ms <= 0 && /^\d+(?:\.\d+)?$/.test(trimmed)) {
+    ms = Number(trimmed) * 1_000;
+  } else if (ms <= 0) {
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate) && parsedDate > Date.now()) {
+      ms = parsedDate - Date.now();
+    }
+  }
+
+  if (ms <= 0) return defaultCooldownMs;
+  // Minimum 2s guard for sub-second reset headers; cap at 6h
+  return Math.min(Math.max(ms, 2_000), 6 * 3_600_000);
 }
 
 export function isModelCoolingDown(keyOrModel: string): boolean {
   const now = Date.now();
   if ((modelCooldownUntil.get(keyOrModel) || 0) > now) return true;
   for (const [k, until] of modelCooldownUntil.entries()) {
+    if (k.endsWith(`:${SEARCH_GROUNDING_COOLDOWN_TAG}`)) continue;
     if (until > now && (k === keyOrModel || k.endsWith(`:${keyOrModel}`))) return true;
   }
   return false;
@@ -356,11 +382,13 @@ export function isModelCoolingDown(keyOrModel: string): boolean {
 export function clearModelCooldown(key?: string) {
   if (!key) {
     modelCooldownUntil.clear();
+    clearProviderTokenBudget();
     return;
   }
   modelCooldownUntil.delete(key);
+  clearProviderTokenBudget(key);
   for (const k of Array.from(modelCooldownUntil.keys())) {
-    if (k.endsWith(`:${key}`)) modelCooldownUntil.delete(k);
+    if (k.startsWith(`${key}:`) || k.endsWith(`:${key}`)) modelCooldownUntil.delete(k);
   }
 }
 
@@ -383,23 +411,88 @@ function consumeProviderRpm(providerId: string) {
   }
 }
 
-// Concurrency Queue & In-flight Dedupe
-const MAX_CONCURRENT_AI = 4;
+// Concurrency Queue & In-flight Dedupe (per-provider + deadline-aware)
+const MAX_CONCURRENT_PER_PROVIDER = 4;
+const MAX_CONCURRENT_GLOBAL = 16;
+const MIN_ATTEMPT_BUDGET_MS = 3_000;
+const MIN_BUDGET_TO_RETRY_SAME_ROUTE_MS = 7_000;
+const HEAVY_AI_TASKS = new Set<AiTaskKey>([
+  "textbook_process",
+  "image_to_learning",
+  "student_upload_analyze",
+]);
+
 let activeConcurrency = 0;
-const concurrencyQueue: (() => void)[] = [];
+const activeByProvider = new Map<string, number>();
+interface ConcurrencyWaiter {
+  providerId: string;
+  wake: () => void;
+}
+const concurrencyQueue: ConcurrencyWaiter[] = [];
 const aiInFlightRequests = new Map<string, Promise<any>>();
 
-async function withConcurrencySlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeConcurrency >= MAX_CONCURRENT_AI) {
-    await new Promise<void>((resolve) => concurrencyQueue.push(resolve));
+function getProviderActiveCount(providerId: string): number {
+  return activeByProvider.get(providerId) || 0;
+}
+
+function canAcquireSlot(providerId: string): boolean {
+  return activeConcurrency < MAX_CONCURRENT_GLOBAL && getProviderActiveCount(providerId) < MAX_CONCURRENT_PER_PROVIDER;
+}
+
+function dispatchNextConcurrencyWaiter() {
+  if (activeConcurrency >= MAX_CONCURRENT_GLOBAL || concurrencyQueue.length === 0) return;
+  for (let i = 0; i < concurrencyQueue.length; i++) {
+    const waiter = concurrencyQueue[i];
+    if (canAcquireSlot(waiter.providerId)) {
+      concurrencyQueue.splice(i, 1);
+      waiter.wake();
+      return;
+    }
   }
+}
+
+async function withConcurrencySlot<T>(
+  providerId: string,
+  deadlineAt: number,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (!canAcquireSlot(providerId)) {
+    const waitBudgetMs = deadlineAt - MIN_ATTEMPT_BUDGET_MS - Date.now();
+    if (waitBudgetMs <= 0) {
+      throw new ProviderTimeoutError("AI request deadline reached while waiting for a provider slot.");
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const waiter: ConcurrencyWaiter = {
+        providerId,
+        wake: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        },
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const idx = concurrencyQueue.indexOf(waiter);
+        if (idx >= 0) concurrencyQueue.splice(idx, 1);
+        reject(new ProviderTimeoutError("AI request timed out waiting for an available provider slot."));
+      }, waitBudgetMs);
+      concurrencyQueue.push(waiter);
+    });
+  }
+
   activeConcurrency += 1;
+  activeByProvider.set(providerId, getProviderActiveCount(providerId) + 1);
   try {
     return await fn();
   } finally {
-    activeConcurrency -= 1;
-    const next = concurrencyQueue.shift();
-    if (next) next();
+    activeConcurrency = Math.max(0, activeConcurrency - 1);
+    const nextProvCount = Math.max(0, getProviderActiveCount(providerId) - 1);
+    if (nextProvCount === 0) activeByProvider.delete(providerId);
+    else activeByProvider.set(providerId, nextProvCount);
+    dispatchNextConcurrencyWaiter();
   }
 }
 
@@ -436,7 +529,7 @@ function findProviderRouteForModel(modelId: string): TaskRoute | undefined {
   const clean = String(modelId || "").trim();
   if (!clean) return undefined;
   for (const p of getStoredProviders()) {
-    if (p.providerTier !== "primary" || p.deferred) continue;
+    if (p.providerTier !== "primary") continue;
     if (p.models.some((m) => m.id === clean)) {
       return { providerId: p.id, model: clean };
     }
@@ -486,7 +579,7 @@ function buildCandidateRoutes(
   // Equal eligibility: automatically append any other enabled approved provider & its capable models
   // so no configured provider is ever silently skipped from fallback.
   for (const p of getStoredProviders()) {
-    if (environment === "production" && (p.providerTier !== "primary" || p.deferred)) continue;
+    if (environment === "production" && p.providerTier !== "primary") continue;
     if (!p.enabled) continue;
     orderedRoutes.push({ providerId: p.id, model: p.defaultModel });
     for (const m of p.models) {
@@ -529,9 +622,10 @@ function buildCandidateRoutes(
     // Hard free quota stop (daily, monthly, neurons) — NEVER silently over-run into paid overages
     if (isProviderQuotaExhaustedToday(provider)) continue;
 
-    // Skip rate-limited / cooling-down model until quota resets
-    const cd = modelCooldownUntil.get(cooldownKey(provider.id, route.model)) || 0;
-    if (cd > now || !isProviderWithinRpm(provider)) continue;
+    // Skip provider (e.g. invalid credentials) or specific model currently in cooldown
+    const providerCd = modelCooldownUntil.get(cooldownKey(provider.id)) || 0;
+    const modelCd = modelCooldownUntil.get(cooldownKey(provider.id, route.model)) || 0;
+    if (providerCd > now || modelCd > now || !isProviderWithinRpm(provider)) continue;
 
     ready.push({ provider, apiKey: keyInfo.apiKey, model: route.model });
   }
@@ -597,7 +691,7 @@ function buildCandidateRoutes(
 // ==========================================
 // CENTRAL FREE-ONLY EXECUTION ENGINE
 // ==========================================
-function paramsToUnifiedRequest(params: Record<string, any>, fallbackModel: string): AiUnifiedRequest {
+function paramsToUnifiedRequest(params: Record<string, any>, fallbackModel: string, task: AiTaskKey): AiUnifiedRequest {
   let input: string | AiInputPart[] = "";
   if (typeof params.input === "string") {
     input = params.input;
@@ -617,6 +711,9 @@ function paramsToUnifiedRequest(params: Record<string, any>, fallbackModel: stri
   const jsonSchema = params.response_format?.schema
     ? { schema: params.response_format.schema }
     : undefined;
+  const rawMaxOut = Number(params.max_tokens ?? params.generation_config?.max_output_tokens);
+  const defaultTaskMaxTokens = jsonSchema || HEAVY_AI_TASKS.has(task) ? 1_800 : 1_400;
+  const maxTokens = Number.isFinite(rawMaxOut) && rawMaxOut > 0 ? Math.round(rawMaxOut) : defaultTaskMaxTokens;
 
   return {
     model: fallbackModel,
@@ -625,8 +722,39 @@ function paramsToUnifiedRequest(params: Record<string, any>, fallbackModel: stri
     jsonSchema,
     enableSearch,
     thinkingLevel: params.generation_config?.thinking_level,
-    timeoutMs: 45_000,
+    maxTokens,
+    timeoutMs: 16_000,
   };
+}
+
+function validateStructuredJsonOutput(
+  rawText: string,
+  schema: Record<string, any>
+): { ok: true } | { ok: false; reason: string } {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+  if (!cleaned) {
+    return { ok: false, reason: "Provider returned an empty JSON response." };
+  }
+  let parsed: any;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return { ok: false, reason: "Provider returned malformed JSON." };
+  }
+  if (schema.type === "array") {
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return { ok: false, reason: "Provider returned an empty or non-array JSON payload." };
+    }
+  } else if (schema.type === "object") {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length === 0) {
+      return { ok: false, reason: "Provider returned an invalid or empty JSON object payload." };
+    }
+  }
+  return { ok: true };
 }
 
 export interface ExecuteAiOptions {
@@ -642,6 +770,9 @@ export interface ExecuteAiOptions {
   preferredRouteOverride?: TaskRoute;
   preferredModelOverride?: string;
   environment?: AiExecutionEnvironment;
+  timeoutMs?: number;
+  totalDeadlineMs?: number;
+  validateResponse?: (text: string) => boolean | string;
 }
 
 export interface ExecuteAiResult {
@@ -686,22 +817,67 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
 
   const runLive = async (): Promise<ExecuteAiResult> => {
     const executionEnv: AiExecutionEnvironment = opts.environment || "production";
-    const baseReq = paramsToUnifiedRequest(opts.params, resolvePreferredModel(opts.feature));
+    const settings = getEngineSettings();
+    const tCfg = settings.timeouts || DEFAULT_AI_TIMEOUTS;
+    const isHeavyTask = HEAVY_AI_TASKS.has(opts.feature);
+    const configuredAttemptCapMs =
+      opts.timeoutMs && opts.timeoutMs > 0
+        ? Math.round(opts.timeoutMs)
+        : isHeavyTask
+        ? tCfg.heavyAttemptMs
+        : tCfg.interactiveAttemptMs;
+    const configuredTotalDeadlineMs = Math.max(
+      configuredAttemptCapMs,
+      opts.totalDeadlineMs && opts.totalDeadlineMs > 0
+        ? Math.round(opts.totalDeadlineMs)
+        : isHeavyTask
+        ? tCfg.heavyDeadlineMs
+        : tCfg.interactiveDeadlineMs
+    );
+    const deadlineAt = Date.now() + configuredTotalDeadlineMs;
+
+    const baseReq = paramsToUnifiedRequest(opts.params, resolvePreferredModel(opts.feature), opts.feature);
     const override: TaskRoute | undefined =
       opts.preferredRouteOverride ||
       (opts.preferredModelOverride
         ? findProviderRouteForModel(opts.preferredModelOverride)
         : undefined);
+    const primaryConfiguredRoute = override || settings.taskRoutes[opts.feature] || settings.defaultRoute;
 
     const candidates = buildCandidateRoutes(opts.feature, baseReq, override, executionEnv);
     if (candidates.length === 0) {
-      throw new Error(FRIENDLY_AI_UNAVAILABLE_MESSAGE);
+      throw new ProviderRequestError({
+        message: FRIENDLY_AI_UNAVAILABLE_MESSAGE,
+        status: 503,
+        providerId: primaryConfiguredRoute?.providerId || "none",
+        model: primaryConfiguredRoute?.model || "none",
+        isRetryable: false,
+      });
     }
 
     const errors: string[] = [];
+    let deadlineExpired = false;
+    let sawTimeout = false;
+    let sawRateLimit = false;
+    let sawNonRateLimitFailure = false;
+
     for (let i = 0; i < candidates.length; i++) {
+      const remainingBeforeCandidate = deadlineAt - Date.now();
+      if (remainingBeforeCandidate < MIN_ATTEMPT_BUDGET_MS) {
+        deadlineExpired = true;
+        console.warn(
+          `[AI Engine • Deadline] Stopped ${opts.feature} before candidate #${i + 1} (${Math.max(0, remainingBeforeCandidate)}ms remaining).`
+        );
+        break;
+      }
+
       const { provider, apiKey, model } = candidates[i];
-      const isFallback = i > 0;
+      const isFallback =
+        i > 0 ||
+        Boolean(
+          primaryConfiguredRoute &&
+            (provider.id !== primaryConfiguredRoute.providerId || model !== primaryConfiguredRoute.model)
+        );
 
       // Double-check free-only & environment gate immediately before calling adapter (never retry on paid)
       const guard = checkFreeModelEligibility(provider, model, { environment: executionEnv });
@@ -713,20 +889,85 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
       }
 
       const adapter = getAdapter(provider.adapter);
+      const providerTimeoutMs = provider.requestSettings.timeoutMs || configuredAttemptCapMs;
+      const attemptTimeoutMs = Math.max(
+        MIN_ATTEMPT_BUDGET_MS,
+        Math.min(providerTimeoutMs, configuredAttemptCapMs, remainingBeforeCandidate)
+      );
+      const searchCoolingDown = (modelCooldownUntil.get(searchGroundingCooldownKey(provider.id)) || 0) > Date.now();
       const reqForModel: AiUnifiedRequest = {
         ...baseReq,
         model,
-        timeoutMs: provider.requestSettings.timeoutMs || 45_000,
-        enableSearch: Boolean(baseReq.enableSearch && provider.capabilities.includes("search_grounding")),
+        timeoutMs: attemptTimeoutMs,
+        enableSearch: Boolean(
+          baseReq.enableSearch && provider.capabilities.includes("search_grounding") && !searchCoolingDown
+        ),
       };
 
       for (let attempt = 0; attempt < 2; attempt++) {
+        const remainingForAttempt = deadlineAt - Date.now();
+        if (remainingForAttempt < MIN_ATTEMPT_BUDGET_MS) {
+          deadlineExpired = true;
+          break;
+        }
+        reqForModel.timeoutMs = Math.max(
+          MIN_ATTEMPT_BUDGET_MS,
+          Math.min(attemptTimeoutMs, remainingForAttempt)
+        );
+
         try {
           consumeProviderRpm(provider.id);
-          const response = await withConcurrencySlot(() =>
+          const response = await withConcurrencySlot(provider.id, deadlineAt, () =>
             adapter.execute(provider, apiKey, reqForModel)
           );
+
+          if (!response.text || !response.text.trim()) {
+            throw new ProviderRequestError({
+              message: `${provider.displayName} (${model}) returned an empty response.`,
+              status: 502,
+              providerId: provider.id,
+              model,
+              isMalformedResponse: true,
+              isRetryable: false,
+            });
+          }
+
+          if (baseReq.jsonSchema?.schema) {
+            const schemaCheck = validateStructuredJsonOutput(response.text, baseReq.jsonSchema.schema);
+            if (schemaCheck.ok === false) {
+              throw new ProviderRequestError({
+                message: `${provider.displayName} (${model}): ${schemaCheck.reason}`,
+                status: 502,
+                providerId: provider.id,
+                model,
+                isMalformedResponse: true,
+                isRetryable: false,
+              });
+            }
+          }
+
+          if (opts.validateResponse) {
+            const customValid = opts.validateResponse(response.text);
+            if (customValid !== true) {
+              throw new ProviderRequestError({
+                message:
+                  typeof customValid === "string" && customValid
+                    ? `${provider.displayName} (${model}): ${customValid}`
+                    : `${provider.displayName} (${model}) failed response validation.`,
+                status: 502,
+                providerId: provider.id,
+                model,
+                isMalformedResponse: true,
+                isRetryable: false,
+              });
+            }
+          }
+
+          modelCooldownUntil.delete(cooldownKey(provider.id));
           modelCooldownUntil.delete(cooldownKey(provider.id, model));
+          if (reqForModel.enableSearch) {
+            modelCooldownUntil.delete(searchGroundingCooldownKey(provider.id));
+          }
 
           const neuronsUsed =
             provider.id === "cloudflare"
@@ -793,12 +1034,36 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
             expenditureNaira: 0,
           };
         } catch (err: any) {
-          const isRL = isRateLimitError(err);
-          const isRetryable =
-            err instanceof ProviderRequestError && err.isRetryable && !isRL && attempt === 0;
+          const timeoutHit = isTimeoutError(err);
+          const isRL = !timeoutHit && isRateLimitError(err);
+          const isAuth =
+            !timeoutHit &&
+            ((err instanceof ProviderRequestError && err.isAuthError) ||
+              Number(err?.status) === 401 ||
+              Number(err?.status) === 403);
+          const isMalformed = err instanceof ProviderRequestError && err.isMalformedResponse;
+          const statusCode = err instanceof ProviderRequestError ? err.status : Number(err?.status || 500);
+          const isPermanentModelErr = statusCode === 404 || statusCode === 410;
 
-          if (isRetryable) {
-            await new Promise((r) => setTimeout(r, 800 + Math.floor(Math.random() * 400)));
+          if (timeoutHit) sawTimeout = true;
+          if (isRL) sawRateLimit = true;
+          else sawNonRateLimitFailure = true;
+
+          const retryDelayMs = 450 + Math.floor(Math.random() * 250);
+          const remainingAfterErr = deadlineAt - Date.now();
+          const shouldRetrySameRoute =
+            attempt === 0 &&
+            err instanceof ProviderRequestError &&
+            err.isRetryable &&
+            !timeoutHit &&
+            !isRL &&
+            !isAuth &&
+            !isMalformed &&
+            !isPermanentModelErr &&
+            remainingAfterErr > retryDelayMs + MIN_BUDGET_TO_RETRY_SAME_ROUTE_MS;
+
+          if (shouldRetrySameRoute) {
+            await new Promise((r) => setTimeout(r, retryDelayMs));
             continue;
           }
 
@@ -806,12 +1071,21 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
             err?.message || `${provider.displayName} (${model}) failed.`,
             apiKey
           );
-          errors.push(`${provider.displayName}/${model}`);
+          errors.push(`${provider.displayName}/${model}: ${errText.slice(0, 120)}`);
           setProviderLastError(provider.id, errText);
 
           if (isRL) {
             const delayStr = extractRetryDelay(err);
-            modelCooldownUntil.set(cooldownKey(provider.id, model), Date.now() + parseRetryDelayMs(delayStr));
+            const cooldownMs = parseRetryDelayMs(delayStr, errText);
+            if (reqForModel.enableSearch) {
+              // Isolate Search Grounding quota errors from poisoning non-search tasks on the same model
+              modelCooldownUntil.set(
+                searchGroundingCooldownKey(provider.id),
+                Date.now() + Math.min(cooldownMs, 5 * 60_000)
+              );
+            } else {
+              modelCooldownUntil.set(cooldownKey(provider.id, model), Date.now() + cooldownMs);
+            }
             recordAiAttempt({
               feature: opts.feature,
               providerId: provider.id,
@@ -822,13 +1096,23 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
               errorText: errText,
             });
             console.warn(
-              `[AI Engine • FREE-ONLY] ${opts.feature} on ${provider.id}/${model} hit free quota/429.${
+              `[AI Engine • FREE-ONLY] ${opts.feature} on ${provider.id}/${model}${
+                reqForModel.enableSearch ? " (search_grounding)" : ""
+              } hit free quota/429 (cooldown ${Math.round(cooldownMs / 1000)}s).${
                 i + 1 < candidates.length
                   ? ` Falling back to free ${candidates[i + 1].provider.id}/${candidates[i + 1].model}.`
                   : " All free providers exhausted."
               }`
             );
           } else {
+            if (isAuth) {
+              // Provider-wide auth cooldown until admin updates key
+              modelCooldownUntil.set(cooldownKey(provider.id), Date.now() + 30 * 60_000);
+            } else if (isPermanentModelErr) {
+              // Retired/missing model cooldown (404/410)
+              modelCooldownUntil.set(cooldownKey(provider.id, model), Date.now() + 60 * 60_000);
+            }
+
             recordAiAttempt({
               feature: opts.feature,
               providerId: provider.id,
@@ -838,13 +1122,59 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
               isFallback,
               errorText: errText,
             });
+
+            if (timeoutHit || isMalformed || isAuth || isPermanentModelErr) {
+              console.warn(
+                `[AI Engine • Fallback] ${opts.feature} on ${provider.id}/${model} failed (${
+                  timeoutHit
+                    ? "timeout"
+                    : isMalformed
+                    ? "malformed_json"
+                    : isAuth
+                    ? `auth_${statusCode}`
+                    : `http_${statusCode}`
+                }).${
+                  i + 1 < candidates.length && deadlineAt - Date.now() >= MIN_ATTEMPT_BUDGET_MS
+                    ? ` Moving immediately to ${candidates[i + 1].provider.id}/${candidates[i + 1].model}.`
+                    : ""
+                }`
+              );
+            }
           }
           break;
         }
       }
+
+      if (deadlineExpired) break;
     }
 
-    throw new Error(`${FRIENDLY_AI_UNAVAILABLE_MESSAGE} (Tried: ${errors.join(", ")})`);
+    console.warn(
+      `[AI Engine • Unavailable] ${opts.feature} failed after ${errors.length} attempt(s)${
+        deadlineExpired ? " (request deadline reached)" : ""
+      }. Details: ${errors.join(" | ") || "no eligible providers"}`
+    );
+
+    const allRateLimited = errors.length > 0 && sawRateLimit && !sawNonRateLimitFailure;
+    if (allRateLimited) {
+      throw new ProviderRequestError({
+        message: FRIENDLY_AI_UNAVAILABLE_MESSAGE,
+        status: 429,
+        providerId: "all",
+        model: "none",
+        isRateLimit: true,
+        isRetryable: false,
+      });
+    }
+
+    const timedOutOverall = deadlineExpired || (sawTimeout && !sawNonRateLimitFailure);
+    throw new ProviderRequestError({
+      message: timedOutOverall ? FRIENDLY_AI_TIMEOUT_MESSAGE : FRIENDLY_AI_UNAVAILABLE_MESSAGE,
+      status: timedOutOverall || sawTimeout ? 504 : 503,
+      providerId: "all",
+      model: "none",
+      isTimeout: timedOutOverall || sawTimeout,
+      isRetryable: false,
+    });
   };
 
   const promise = runLive().finally(() => {
@@ -865,6 +1195,7 @@ export function listSafeProviders(): SafeProviderView[] {
     toSafeProviderView(p, (pid) => {
       const now = Date.now();
       for (const [k, until] of modelCooldownUntil.entries()) {
+        if (k.endsWith(`:${SEARCH_GROUNDING_COOLDOWN_TAG}`)) continue;
         if ((k === pid || k.startsWith(`${pid}:`)) && until > now) return true;
       }
       return false;
@@ -911,13 +1242,7 @@ export async function adminUpsertProvider(input: {
     };
   }
 
-  // Validate Ollama custom local/self-hosted URL
-  let normalizedBaseUrl = existing.baseUrl;
-  if (existing.id === "ollama" && input.baseUrl !== undefined) {
-    const check = validateOllamaUrl(input.baseUrl);
-    if (!check.ok) return { ok: false, error: check.error };
-    normalizedBaseUrl = check.normalizedUrl;
-  }
+  const normalizedBaseUrl = existing.baseUrl;
 
   // Validate Cloudflare Account ID format
   if (existing.id === "cloudflare" && typeof input.accountId === "string" && input.accountId.trim().length > 0 && !input.accountId.includes("••••")) {
@@ -1042,6 +1367,9 @@ export async function testProviderConnection(providerId: string, model?: string)
 
   const adapter = getAdapter(provider.adapter);
   const result = await adapter.testConnectivity(provider, keyInfo.apiKey, targetModel);
+  if (result.ok) {
+    clearModelCooldown(providerId);
+  }
 
   // Promote status to free_verified ONLY if terms verified & NOT testing-only
   const finalStatus =
@@ -1191,13 +1519,14 @@ export async function runDevTestPrompt(
   const started = Date.now();
   try {
     consumeProviderRpm(provider.id);
-    const response = await withConcurrencySlot(() =>
+    const sandboxTimeoutMs = Math.min(18_000, provider.requestSettings.timeoutMs || 18_000);
+    const response = await withConcurrencySlot(provider.id, Date.now() + sandboxTimeoutMs + 2_000, () =>
       adapter.execute(provider, keyInfo.apiKey!, {
         model: targetModel,
         systemInstruction: "You are responding inside an isolated MedIQ developer sandbox test. Keep your answer concise (1-3 sentences).",
         input: cleanPrompt,
         maxTokens: Math.min(256, provider.requestSettings.maxTokens || 256),
-        timeoutMs: Math.min(25_000, provider.requestSettings.timeoutMs || 25_000),
+        timeoutMs: sandboxTimeoutMs,
       })
     );
     const latencyMs = response.latencyMs || Date.now() - started;
@@ -1324,78 +1653,6 @@ export async function refreshProviderModelsAndPricing(providerId: string): Promi
       unverifiedModels: [],
       pricingAlert,
     };
-  }
-
-  // Ollama: live local /api/tags scan
-  if (provider.id === "ollama") {
-    const baseUrl = String(provider.baseUrl || process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
-    const check = validateOllamaUrl(baseUrl);
-    if (!check.ok || !check.normalizedUrl) {
-      return {
-        ok: false,
-        providerId,
-        checkedAt,
-        message: check.error || "Invalid Ollama URL.",
-        verifiedFreeModels: [],
-        blockedPaidModels: [],
-        unverifiedModels: [],
-      };
-    }
-    try {
-      const resp = await fetch(`${check.normalizedUrl}/api/tags`, {
-        signal: AbortSignal.timeout(5000),
-        redirect: "manual",
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data: any = await resp.json();
-      const discovered: ProviderModelEntry[] = (Array.isArray(data?.models) ? data.models : [])
-        .map((m: any) => String(m?.name || m?.model || "").trim())
-        .filter(Boolean)
-        .map((id: string) => ({
-          id,
-          label: `${id} (Local)`,
-          tier: /7b|8b|14b|27b|32b|70b/i.test(id) ? "reasoning" : "routine",
-          capabilities: /llava|vision|gemma3/i.test(id) ? ["text", "json", "vision"] : ["text", "json"],
-          freeStatus: "verified_free" as const,
-          pricing: {
-            inputPer1M: 0,
-            outputPer1M: 0,
-            freeTierEligible: true,
-            verifiedAt: checkedAt.split("T")[0],
-            note: "Local model discovered on running Ollama server (₦0 external cost).",
-          },
-        }));
-      if (discovered.length > 0) {
-        saveOrUpdateProvider({
-          id: "ollama",
-          models: discovered,
-          defaultModel: discovered[0].id,
-          lastPricingCheckAt: checkedAt,
-        });
-      }
-      return {
-        ok: true,
-        providerId,
-        checkedAt,
-        message:
-          discovered.length > 0
-            ? `Discovered ${discovered.length} local Ollama model(s) at ₦0 external cost.`
-            : "Ollama server is reachable but no local models are installed yet.",
-        verifiedFreeModels: discovered.map((m) => m.id),
-        blockedPaidModels: [],
-        unverifiedModels: [],
-      };
-    } catch {
-      return {
-        ok: false,
-        providerId,
-        checkedAt,
-        message: `Ollama server is not reachable at ${check.normalizedUrl}. Start Ollama locally or configure a self-hosted server URL.`,
-        verifiedFreeModels: [],
-        blockedPaidModels: [],
-        unverifiedModels: [],
-      };
-    }
   }
 
   // Google Gemini: live model availability via x-goog-api-key header (never in query string)
@@ -1629,12 +1886,6 @@ export function updateRoutingAndLimits(patch: Partial<AiEngineSettings>, updated
     }
     const provider = getStoredProviderById(r.providerId);
     if (!provider) return { ok: false, error: `Unknown provider "${r.providerId}".` };
-    if (provider.providerTier === "deferred" || provider.deferred) {
-      return {
-        ok: false,
-        error: `${provider.displayName} is deferred for future activation and cannot be assigned to live student tasks or production fallback.`,
-      };
-    }
     if (provider.providerTier === "dev_testing" || provider.freeEligibility.restrictedToTesting) {
       return {
         ok: false,
@@ -1699,7 +1950,6 @@ export function getUsageSummary() {
       providerId: p.id,
       displayName: p.displayName,
       providerTier: p.providerTier,
-      deferred: Boolean(p.deferred),
       paidOnly: false as const,
       allowedEnvironments: getAllowedEnvironmentsForProvider(p),
       enabled: p.enabled,

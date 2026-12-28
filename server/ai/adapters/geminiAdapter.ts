@@ -12,6 +12,8 @@ import {
   ProviderRequestError,
   extractRetryAfterFromText,
   isRateLimitText,
+  isTimeoutError,
+  isTransientHttpError,
   withTimeout,
 } from "./base";
 
@@ -86,7 +88,8 @@ function mapInput(input: AiUnifiedRequest["input"]): any {
 }
 
 function getErrorDetails(err: any): { status: number; text: string } {
-  const status = Number(err?.status || err?.code || err?.cause?.status || 500);
+  const rawStatus = Number(err?.status || err?.code || err?.cause?.status || 0);
+  const status = Number.isFinite(rawStatus) && rawStatus >= 100 && rawStatus < 600 ? rawStatus : 500;
   const text = [
     err?.message,
     typeof err?.body === "string" ? err.body : "",
@@ -94,7 +97,7 @@ function getErrorDetails(err: any): { status: number; text: string } {
   ]
     .filter(Boolean)
     .join(" ");
-  return { status: Number.isFinite(status) ? status : 500, text };
+  return { status, text };
 }
 
 export const geminiAdapter: ProviderAdapter = {
@@ -135,10 +138,15 @@ export const geminiAdapter: ProviderAdapter = {
       };
     }
 
+    const attemptTimeoutMs = Math.max(1000, request.timeoutMs || provider.requestSettings.timeoutMs || 16_000);
+
     try {
       const interaction: any = await withTimeout(
-        client.interactions.create(payload as any),
-        request.timeoutMs || provider.requestSettings.timeoutMs || 45_000,
+        client.interactions.create(payload as any, {
+          retries: { strategy: "none" },
+          timeout_ms: attemptTimeoutMs,
+        } as any),
+        attemptTimeoutMs + 250,
         `Gemini (${request.model})`
       );
       const usage = interaction?.usage || interaction?.usageMetadata || {};
@@ -160,17 +168,22 @@ export const geminiAdapter: ProviderAdapter = {
     } catch (err: any) {
       const { status, text } = getErrorDetails(err);
       const safeText = redactSecretFromText(text, apiKey);
-      const isRL = isRateLimitText(status, safeText);
-      const isAuth = status === 401 || status === 403;
+      const timeoutHit = isTimeoutError(err) || status === 504 || status === 408;
+      const isRL = !timeoutHit && isRateLimitText(status, safeText);
+      const isAuth = !timeoutHit && (status === 401 || status === 403);
+      const finalStatus = timeoutHit ? 504 : isRL ? 429 : status;
       throw new ProviderRequestError({
-        message: safeText || `Gemini (${request.model}) request failed.`,
-        status: isRL ? 429 : status,
+        message: timeoutHit
+          ? `Gemini (${request.model}) timed out after ${Math.max(1, Math.round(attemptTimeoutMs / 1000))}s.`
+          : safeText || `Gemini (${request.model}) request failed.`,
+        status: finalStatus,
         providerId: provider.id,
         model: request.model,
-        retryAfter: extractRetryAfterFromText(safeText),
+        retryAfter: timeoutHit ? undefined : extractRetryAfterFromText(safeText),
         isRateLimit: isRL,
         isAuthError: isAuth,
-        isRetryable: !isRL && !isAuth && status >= 500,
+        isTimeout: timeoutHit,
+        isRetryable: !timeoutHit && !isRL && !isAuth && isTransientHttpError(finalStatus, safeText),
       });
     }
   },

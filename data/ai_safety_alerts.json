@@ -1,0 +1,16 @@
+[
+  {
+    "id": "alert_1798495564390_ao0h",
+    "createdAt": "2026-12-28T22:06:04.390Z",
+    "level": "critical",
+    "providerId": "anthropic",
+    "message": "Blocked attempt to configure banned paid provider \"Anthropic Claude\" under FREE-ONLY MODE."
+  },
+  {
+    "id": "alert_1798495564390_50f8",
+    "createdAt": "2026-12-28T22:06:04.390Z",
+    "level": "critical",
+    "providerId": "openai",
+    "message": "Blocked attempt to configure banned paid provider \"OpenAI\" under FREE-ONLY MODE."
+  }
+]

@@ -10,22 +10,16 @@ export type BuiltInProviderId =
   | "groq"
   | "openrouter"
   | "cloudflare"
-  | "sambanova"
   | "cohere"
-  | "nvidia"
-  | "zai"
-  | "ollama";
+  | "nvidia";
 
 export const ALLOWED_BUILTIN_PROVIDER_IDS: readonly BuiltInProviderId[] = [
   "gemini",
   "groq",
   "openrouter",
   "cloudflare",
-  "sambanova",
   "cohere",
   "nvidia",
-  "zai",
-  "ollama",
 ] as const;
 
 export const APPROVED_PROVIDER_IDS: readonly BuiltInProviderId[] = [
@@ -37,12 +31,6 @@ export const APPROVED_PROVIDER_IDS: readonly BuiltInProviderId[] = [
   "nvidia",
 ] as const;
 
-export const DEFERRED_PROVIDER_IDS: readonly BuiltInProviderId[] = [
-  "sambanova",
-  "zai",
-  "ollama",
-] as const;
-
 export type AiRoutingStrategy = "priority" | "availability" | "round_robin";
 
 /** Explicitly banned paid-first providers */
@@ -52,8 +40,7 @@ export type ProviderAdapterKind =
   | "gemini"
   | "openai_compatible"
   | "cloudflare_workers_ai"
-  | "cohere_v2"
-  | "ollama";
+  | "cohere_v2";
 
 export type AiCapability =
   | "text"
@@ -269,7 +256,7 @@ export interface FreeQuotaSpec {
 export interface FreeEligibilityInfo {
   /** Whether verified free for real student production traffic (false blocks live routing) */
   productionAllowed: boolean;
-  /** True for evaluation/non-commercial/dev-only tiers (Cohere Trial, NVIDIA NIM, SambaNova Preview) */
+  /** True for evaluation/non-commercial/dev-only tiers */
   restrictedToTesting: boolean;
   /** True once free terms/pricing have been explicitly verified */
   verifiedFreeTerms: boolean;
@@ -284,7 +271,7 @@ export interface FreeEligibilityInfo {
   suspensionReason?: string;
 }
 
-export type ProviderGroupTier = "primary" | "dev_testing" | "deferred";
+export type ProviderGroupTier = "primary" | "dev_testing";
 export type AiExecutionEnvironment = "production" | "development" | "testing";
 
 export interface StoredProviderConfig {
@@ -292,12 +279,11 @@ export interface StoredProviderConfig {
   displayName: string;
   builtIn: boolean;
   providerTier: ProviderGroupTier;
-  deferred?: boolean;
   adapter: ProviderAdapterKind;
   enabled: boolean;
   /** Allow this provider to be used for private/personalized student tasks */
   allowPrivateTasks: boolean;
-  /** True for Ollama local/self-hosted server where no external API key is needed */
+  /** Whether an API key is required for this provider */
   requiresApiKey: boolean;
   /** True for Cloudflare Workers AI which needs an Account ID alongside the API token */
   requiresAccountId?: boolean;
@@ -345,7 +331,6 @@ export interface SafeProviderView {
   displayName: string;
   builtIn: boolean;
   providerTier: ProviderGroupTier;
-  deferred: boolean;
   paidOnly: false;
   allowedEnvironments: AiExecutionEnvironment[];
   adapter: ProviderAdapterKind;
@@ -392,6 +377,13 @@ export interface AiSafetyAlert {
   createdAt: string;
 }
 
+export interface AiTimeoutSettings {
+  interactiveAttemptMs: number;
+  interactiveDeadlineMs: number;
+  heavyAttemptMs: number;
+  heavyDeadlineMs: number;
+}
+
 export interface AiEngineSettings {
   /** Always true — enforced immutably server-side */
   freeOnlyMode: true;
@@ -404,6 +396,7 @@ export interface AiEngineSettings {
     dailyRequestsPerUser: number;
     alertThresholdPct: number;
   };
+  timeouts?: AiTimeoutSettings;
   enableExternalSearch: boolean;
   updatedAt: string;
   updatedBy?: string;

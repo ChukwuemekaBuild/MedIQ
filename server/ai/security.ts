@@ -194,29 +194,3 @@ export async function validateSafeEndpointUrl(
     return { ok: false, error: "Could not verify endpoint DNS resolution." };
   }
 }
-
-/**
- * Validates self-hosted Ollama URLs ONLY (allows localhost/127.0.0.1/LAN HTTP or HTTPS,
- * while still blocking cloud metadata endpoints and embedded credentials).
- */
-export function validateOllamaUrl(
-  rawUrl: string
-): { ok: boolean; normalizedUrl?: string; error?: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(String(rawUrl || "").trim());
-  } catch {
-    return { ok: false, error: "Invalid Ollama server URL." };
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, error: "Ollama URL must use http:// or https://." };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, error: "Ollama URL must not contain embedded credentials." };
-  }
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!hostname || hostname === "169.254.169.254" || hostname === "metadata.google.internal" || hostname === "metadata") {
-    return { ok: false, error: "Cloud metadata addresses are not allowed." };
-  }
-  return { ok: true, normalizedUrl: parsed.toString().replace(/\/+$/, "") };
-}

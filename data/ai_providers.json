@@ -1,0 +1,563 @@
+[
+  {
+    "id": "gemini",
+    "displayName": "Google Gemini",
+    "builtIn": true,
+    "providerTier": "primary",
+    "adapter": "gemini",
+    "enabled": true,
+    "allowPrivateTasks": true,
+    "requiresApiKey": true,
+    "envKeyName": "GEMINI_API_KEY",
+    "encryptedApiKey": null,
+    "defaultModel": "gemini-3.5-flash-lite",
+    "capabilities": [
+      "text",
+      "json",
+      "vision",
+      "document",
+      "search_grounding"
+    ],
+    "models": [
+      {
+        "id": "gemini-3.5-flash-lite",
+        "label": "Gemini 3.5 Flash-Lite (Free Tier)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json",
+          "vision",
+          "document",
+          "search_grounding"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Free tier $0 (rate-limited; no charges when billing is not linked)."
+        }
+      },
+      {
+        "id": "gemini-helium",
+        "label": "Gemini Helium (Free Tier — 20 RPD)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json",
+          "vision",
+          "document",
+          "search_grounding"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Free tier $0, strict 20 requests/day quota observed on Free Tier."
+        }
+      }
+    ],
+    "requestSettings": {
+      "timeoutMs": 16000,
+      "requestsPerMinute": 15
+    },
+    "freeLimits": {
+      "dailyRequests": 250,
+      "monthlyRequests": 5000
+    },
+    "freeQuota": {
+      "requestsPerMinute": 15,
+      "requestsPerDay": 250,
+      "requestsPerMonth": null,
+      "tokensPerDay": null,
+      "resetSchedule": "Daily at 00:00 PT / sliding 24h",
+      "note": "gemini-helium observed cap is 20 req/day on Free Tier; gemini-3.5-flash-lite carries routine traffic."
+    },
+    "freeEligibility": {
+      "productionAllowed": true,
+      "restrictedToTesting": false,
+      "verifiedFreeTerms": true,
+      "termsUrl": "https://ai.google.dev/gemini-api/terms",
+      "privacyNote": "Outside EEA/UK/CH, unpaid Gemini API inputs may be used to improve Google products. Avoid sending sensitive PII.",
+      "lastVerifiedAt": "2026-12-27",
+      "policySummary": "Zero-cost Gemini API Free Tier without billing attached; hard-fails on 429 instead of charging."
+    },
+    "createdAt": "2026-12-28T22:10:21.304Z",
+    "updatedAt": "2026-12-28T23:45:41.606Z"
+  },
+  {
+    "id": "groq",
+    "displayName": "Groq",
+    "builtIn": true,
+    "providerTier": "primary",
+    "adapter": "openai_compatible",
+    "enabled": true,
+    "allowPrivateTasks": true,
+    "requiresApiKey": true,
+    "baseUrl": "https://api.groq.com/openai/v1",
+    "envKeyName": "GROQ_API_KEY",
+    "encryptedApiKey": null,
+    "defaultModel": "qwen/qwen3.8-27b",
+    "capabilities": [
+      "text",
+      "json"
+    ],
+    "models": [
+      {
+        "id": "qwen/qwen3.8-27b",
+        "label": "Qwen 3.8 27B (Groq Free Plan)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Free plan model; verify active availability with Refresh."
+        }
+      },
+      {
+        "id": "openai/gpt-oss-20b",
+        "label": "GPT-OSS 20B Open Weights (Groq Free Plan)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Open-weight model hosted by Groq (NOT OpenAI paid API)."
+        }
+      },
+      {
+        "id": "openai/gpt-oss-120b",
+        "label": "GPT-OSS 120B Open Weights (Groq Free Plan)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Open-weight model hosted by Groq (NOT OpenAI paid API)."
+        }
+      }
+    ],
+    "requestSettings": {
+      "timeoutMs": 15000,
+      "requestsPerMinute": 10
+    },
+    "freeLimits": {
+      "dailyRequests": 100,
+      "monthlyRequests": 3000
+    },
+    "freeQuota": {
+      "requestsPerMinute": 10,
+      "requestsPerDay": 100,
+      "requestsPerMonth": null,
+      "tokensPerDay": 200000,
+      "resetSchedule": "Daily rolling / 00:00 UTC",
+      "note": "Llama 3.1/3.3 removed from Groq free self-serve plan. Verify active models via Refresh once key is added."
+    },
+    "freeEligibility": {
+      "productionAllowed": true,
+      "restrictedToTesting": false,
+      "verifiedFreeTerms": true,
+      "termsUrl": "https://console.groq.com/docs/rate-limits",
+      "privacyNote": "Organization-wide free plan quota; do not link a paid card to avoid accidental upgrades.",
+      "lastVerifiedAt": "2026-12-27",
+      "policySummary": "Groq Free Plan ($0) with strict 10 RPM / 100 RPD / 200K TPD organization caps."
+    },
+    "createdAt": "2026-12-28T22:10:21.304Z",
+    "updatedAt": "2026-12-28T23:29:34.376Z"
+  },
+  {
+    "id": "openrouter",
+    "displayName": "OpenRouter",
+    "builtIn": true,
+    "providerTier": "primary",
+    "adapter": "openai_compatible",
+    "enabled": true,
+    "allowPrivateTasks": false,
+    "requiresApiKey": true,
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "envKeyName": "OPENROUTER_API_KEY",
+    "encryptedApiKey": null,
+    "defaultModel": "openrouter/free",
+    "capabilities": [
+      "text",
+      "json"
+    ],
+    "models": [
+      {
+        "id": "openrouter/free",
+        "label": "OpenRouter Free Auto-Router ($0)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Meta-router strictly selecting zero-cost :free variants."
+        }
+      },
+      {
+        "id": "particle-ai/particle-1:free",
+        "label": "Particle 1 :free (OpenRouter)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "contextWindow": 1048576,
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Live-verified $0 prompt/$0 completion model supporting structured JSON arrays."
+        }
+      }
+    ],
+    "requestSettings": {
+      "timeoutMs": 18000,
+      "requestsPerMinute": 20
+    },
+    "freeLimits": {
+      "dailyRequests": 50,
+      "monthlyRequests": 1500
+    },
+    "freeQuota": {
+      "requestsPerMinute": 20,
+      "requestsPerDay": 50,
+      "requestsPerMonth": null,
+      "tokensPerDay": null,
+      "resetSchedule": "Daily at 00:00 UTC",
+      "note": "50 requests/day without purchased credits. Only :free suffix models with live $0 pricing are allowed."
+    },
+    "freeEligibility": {
+      "productionAllowed": true,
+      "restrictedToTesting": false,
+      "verifiedFreeTerms": true,
+      "termsUrl": "https://openrouter.ai/docs/api-reference/limits",
+      "privacyNote": "Upstream free hosts vary in retention policy; disabled for private student tasks by default.",
+      "lastVerifiedAt": "2026-12-27",
+      "policySummary": "Only :free model IDs and openrouter/free with live verified $0 prompt/completion pricing."
+    },
+    "createdAt": "2026-12-28T22:10:21.304Z",
+    "updatedAt": "2026-12-28T23:28:17.471Z",
+    "lastError": "OpenRouter (openrouter/free) timed out after 18s.",
+    "lastErrorAt": "2026-12-28T23:28:17.471Z"
+  },
+  {
+    "id": "cloudflare",
+    "displayName": "Cloudflare Workers AI",
+    "builtIn": true,
+    "providerTier": "primary",
+    "adapter": "cloudflare_workers_ai",
+    "enabled": true,
+    "allowPrivateTasks": true,
+    "requiresApiKey": true,
+    "requiresAccountId": true,
+    "envAccountIdName": "CLOUDFLARE_ACCOUNT_ID",
+    "envKeyName": "CLOUDFLARE_API_TOKEN",
+    "encryptedApiKey": null,
+    "defaultModel": "@cf/meta/llama-3.1-8b-instruct",
+    "capabilities": [
+      "text",
+      "json"
+    ],
+    "models": [
+      {
+        "id": "@cf/meta/llama-3.1-8b-instruct",
+        "label": "Llama 3.1 8B Instruct (Free Neurons)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Covered by 10,000 free Neurons/day on Workers Free plan."
+        }
+      },
+      {
+        "id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "label": "Llama 3.3 70B FP8 Fast (Free Neurons)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "free_unverified",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "note": "Uses more neurons per call; verify daily neuron headroom before enabling."
+        }
+      }
+    ],
+    "requestSettings": {
+      "timeoutMs": 16000,
+      "requestsPerMinute": 20
+    },
+    "freeLimits": {
+      "dailyRequests": 150,
+      "monthlyRequests": 4500,
+      "dailyNeurons": 9500
+    },
+    "freeQuota": {
+      "requestsPerMinute": 20,
+      "requestsPerDay": 150,
+      "requestsPerMonth": null,
+      "tokensPerDay": null,
+      "neuronsPerDay": 10000,
+      "resetSchedule": "Daily at 00:00 UTC",
+      "note": "Requires both Account ID and API Token. Stay on Workers Free plan so requests fail instead of billing overages."
+    },
+    "freeEligibility": {
+      "productionAllowed": true,
+      "restrictedToTesting": false,
+      "verifiedFreeTerms": true,
+      "termsUrl": "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+      "privacyNote": "Requires keeping the Cloudflare account on the Free plan (no Workers Paid upgrade).",
+      "lastVerifiedAt": "2026-12-27",
+      "policySummary": "10,000 free Neurons/day allowance; local cap stops requests at 9,500 Neurons/day."
+    },
+    "createdAt": "2026-12-28T22:10:21.304Z",
+    "updatedAt": "2026-12-28T23:26:02.291Z",
+    "lastError": "Cloudflare Workers AI (@cf/meta/llama-3.1-8b-instruct): Authentication error",
+    "lastErrorAt": "2026-12-28T23:26:02.291Z"
+  },
+  {
+    "id": "cohere",
+    "displayName": "Cohere",
+    "builtIn": true,
+    "providerTier": "primary",
+    "adapter": "cohere_v2",
+    "enabled": true,
+    "allowPrivateTasks": true,
+    "requiresApiKey": true,
+    "baseUrl": "https://api.cohere.com",
+    "envKeyName": "COHERE_API_KEY",
+    "encryptedApiKey": null,
+    "defaultModel": "command-r7b-12-2024",
+    "capabilities": [
+      "text",
+      "json"
+    ],
+    "models": [
+      {
+        "id": "command-r7b-12-2024",
+        "label": "Command R7B 12-2024 (Cohere Free Tier)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Verified Cohere /v1/models ID (20 RPM, 1,000 calls/month free trial)."
+        }
+      },
+      {
+        "id": "command-a-03-2025",
+        "label": "Command A 03-2025 (Cohere Free Tier)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Verified Cohere /v1/models ID (20 RPM, 1,000 calls/month free trial)."
+        }
+      },
+      {
+        "id": "command-r-08-2024",
+        "label": "Command R 08-2024 (Cohere Free Tier)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Free trial API key: 1,000 calls/month, 20 RPM. Verify Cohere terms for commercial/production deployments."
+        }
+      }
+    ],
+    "requestSettings": {
+      "timeoutMs": 16000,
+      "requestsPerMinute": 20
+    },
+    "freeLimits": {
+      "dailyRequests": 30,
+      "monthlyRequests": 1000
+    },
+    "freeQuota": {
+      "requestsPerMinute": 20,
+      "requestsPerDay": 30,
+      "requestsPerMonth": 1000,
+      "tokensPerDay": null,
+      "resetSchedule": "Monthly rolling (1,000 calls/month free trial cap)",
+      "note": "Free trial API key with 20 RPM and 1,000 calls/month cap. Respect Cohere usage terms and rate limits."
+    },
+    "freeEligibility": {
+      "productionAllowed": true,
+      "restrictedToTesting": false,
+      "verifiedFreeTerms": true,
+      "termsUrl": "https://docs.cohere.com/docs/rate-limits",
+      "privacyNote": "Respect Cohere free trial limits (1,000 calls/month, 20 RPM) and verify production/commercial terms before scaling.",
+      "termsNotice": "Cohere free trial keys carry a 1,000 calls/month cap and non-commercial trial terms; upgrade or verify terms for high-volume production.",
+      "lastVerifiedAt": "2026-12-27",
+      "policySummary": "Equal approved provider using Cohere v2 /v2/chat API with strict 20 RPM / 1,000 monthly cap enforcement."
+    },
+    "createdAt": "2026-12-28T22:10:21.304Z",
+    "updatedAt": "2026-12-28T23:28:33.473Z",
+    "lastError": "Cohere (command-r-08-2024) timed out after 16s.",
+    "lastErrorAt": "2026-12-28T23:28:33.473Z"
+  },
+  {
+    "id": "nvidia",
+    "displayName": "NVIDIA NIM",
+    "builtIn": true,
+    "providerTier": "primary",
+    "adapter": "openai_compatible",
+    "enabled": true,
+    "allowPrivateTasks": true,
+    "requiresApiKey": true,
+    "baseUrl": "https://integrate.api.nvidia.com/v1",
+    "envKeyName": "NVIDIA_NIM_API_KEY",
+    "envKeyAliases": [
+      "NVIDIA_API_KEY"
+    ],
+    "encryptedApiKey": null,
+    "defaultModel": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "capabilities": [
+      "text",
+      "json"
+    ],
+    "models": [
+      {
+        "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "label": "Nemotron 3 Nano 30B (NVIDIA NIM)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Live-verified via NVIDIA NIM /v1/models (replaces retired 410 models)."
+        }
+      },
+      {
+        "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "label": "Nemotron 3.5 Lightning 30B (NVIDIA NIM)",
+        "tier": "routine",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Live-verified via NVIDIA NIM /v1/models (replaces retired 410 models)."
+        }
+      },
+      {
+        "id": "qwen/qwen4-35b-a3b",
+        "label": "Qwen 4 35B A3B (NVIDIA NIM)",
+        "tier": "reasoning",
+        "capabilities": [
+          "text",
+          "json"
+        ],
+        "freeStatus": "verified_free",
+        "pricing": {
+          "inputPer1M": 0,
+          "outputPer1M": 0,
+          "freeTierEligible": true,
+          "verifiedAt": "2026-12-27",
+          "note": "Live-verified via NVIDIA NIM /v1/models."
+        }
+      }
+    ],
+    "requestSettings": {
+      "timeoutMs": 16000,
+      "requestsPerMinute": 10
+    },
+    "freeLimits": {
+      "dailyRequests": 40,
+      "monthlyRequests": 1000
+    },
+    "freeQuota": {
+      "requestsPerMinute": 10,
+      "requestsPerDay": 40,
+      "requestsPerMonth": 1000,
+      "tokensPerDay": null,
+      "resetSchedule": "Dynamic rate-limited free developer pool",
+      "note": "Uses integrate.api.nvidia.com/v1 with rate-limited developer credits. Verify NVIDIA terms for production volume."
+    },
+    "freeEligibility": {
+      "productionAllowed": true,
+      "restrictedToTesting": false,
+      "verifiedFreeTerms": true,
+      "termsUrl": "https://build.nvidia.com/",
+      "privacyNote": "Respect NVIDIA NIM developer rate limits and verify licensing terms before high-volume production use.",
+      "termsNotice": "NVIDIA NIM free developer access is rate-limited; confirm NVIDIA API terms for commercial/production deployments.",
+      "lastVerifiedAt": "2026-12-27",
+      "policySummary": "Equal approved provider using integrate.api.nvidia.com/v1 with strict 10 RPM / 40 RPD cap enforcement."
+    },
+    "createdAt": "2026-12-28T22:10:21.304Z",
+    "updatedAt": "2026-12-28T23:27:25.436Z",
+    "lastError": "NVIDIA NIM (meta/llama-3.3-70b-instruct): {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'meta/llama-3.3-70b-instruct' has reached its end of life on 2026-08-26T09:00:00Z and is no longer available.\"}\n",
+    "lastErrorAt": "2026-12-28T23:27:25.436Z"
+  }
+]

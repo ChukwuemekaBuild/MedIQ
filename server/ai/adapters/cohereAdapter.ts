@@ -11,6 +11,8 @@ import {
   ProviderRequestError,
   extractRetryAfterFromText,
   isRateLimitText,
+  isTimeoutError,
+  isTransientHttpError,
 } from "./base";
 
 function buildCohereMessages(request: AiUnifiedRequest): { role: string; content: string }[] {
@@ -71,12 +73,13 @@ export const cohereAdapter: ProviderAdapter = {
     if (request.maxTokens || provider.requestSettings.maxTokens) {
       body.max_tokens = request.maxTokens ?? provider.requestSettings.maxTokens;
     }
-    if (request.jsonSchema?.schema) {
+    if (request.jsonSchema?.schema && request.jsonSchema.schema.type !== "array") {
       body.response_format = { type: "json_object" };
     }
 
+    const attemptTimeoutMs = Math.max(1000, request.timeoutMs || provider.requestSettings.timeoutMs || 16_000);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), request.timeoutMs || provider.requestSettings.timeoutMs || 45_000);
+    const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
       const resp = await fetch(check.normalizedUrl, {
         method: "POST",
@@ -102,17 +105,19 @@ export const cohereAdapter: ProviderAdapter = {
           json?.message || rawText.slice(0, 350) || `HTTP ${resp.status}`,
           apiKey
         );
-        const isRL = isRateLimitText(resp.status, msg);
-        const isAuth = resp.status === 401 || resp.status === 403;
+        const timeoutHit = resp.status === 504 || resp.status === 408;
+        const isRL = !timeoutHit && isRateLimitText(resp.status, msg);
+        const isAuth = !timeoutHit && (resp.status === 401 || resp.status === 403);
         throw new ProviderRequestError({
           message: `Cohere (${request.model}): ${msg}`,
           status: isRL ? 429 : resp.status,
           providerId: provider.id,
           model: request.model,
-          retryAfter: retryAfter || extractRetryAfterFromText(msg),
+          retryAfter: timeoutHit ? undefined : retryAfter || extractRetryAfterFromText(msg),
           isRateLimit: isRL,
           isAuthError: isAuth,
-          isRetryable: !isRL && !isAuth && resp.status >= 500,
+          isTimeout: timeoutHit,
+          isRetryable: !timeoutHit && !isRL && !isAuth && isTransientHttpError(resp.status, msg),
         });
       }
 
@@ -136,15 +141,19 @@ export const cohereAdapter: ProviderAdapter = {
       };
     } catch (err: any) {
       if (err instanceof ProviderRequestError) throw err;
+      const timeoutHit = isTimeoutError(err);
       throw new ProviderRequestError({
         message: redactSecretFromText(
-          err?.name === "AbortError" ? `Cohere (${request.model}) timed out.` : err?.message || "Cohere request failed.",
+          timeoutHit
+            ? `Cohere (${request.model}) timed out after ${Math.max(1, Math.round(attemptTimeoutMs / 1000))}s.`
+            : err?.message || "Cohere request failed.",
           apiKey
         ),
-        status: err?.name === "AbortError" ? 504 : 502,
+        status: timeoutHit ? 504 : 502,
         providerId: provider.id,
         model: request.model,
-        isRetryable: true,
+        isTimeout: timeoutHit,
+        isRetryable: !timeoutHit,
       });
     } finally {
       clearTimeout(timer);
@@ -157,7 +166,7 @@ export const cohereAdapter: ProviderAdapter = {
     model?: string
   ): Promise<ProviderConnectivityResult> {
     const checkedAt = new Date().toISOString();
-    const testedModel = model || provider.defaultModel || "c4ai-command-r7b-12-2024";
+    const testedModel = model || provider.defaultModel || "command-r7b-12-2024";
     const start = Date.now();
     try {
       const mResp = await safeFetchJson(

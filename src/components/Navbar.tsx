@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import { MediqLogo } from "./MediqLogo";
-import { WhatsAppChannelButton } from "./WhatsAppChannelButton";
 import { UserProfile } from "../types";
 import {
   LayoutDashboard,
@@ -132,9 +131,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Search className="w-[18px] h-[18px]" />
           </button>
 
-          {/* Persistent WhatsApp Channel Button */}
-          <WhatsAppChannelButton variant="navbar" />
-
           {/* Notifications */}
           <button
             onClick={onOpenNotifications}
@@ -207,7 +203,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     <LayoutDashboard className="w-4 h-4 text-slate-400" /> My Dashboard
                   </button>
-                  {(isAdmin || isModerator) && (
+                  {isAdmin && (
                     <button
                       onClick={() => {
                         setUserDropdownOpen(false);
@@ -215,7 +211,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       }}
                       className="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 text-slate-700 dark:text-slate-200 font-medium"
                     >
-                      <ShieldCheck className="w-4 h-4 text-teal-600" /> {isAdmin ? "Admin Portal" : "Moderation Portal"}
+                      <ShieldCheck className="w-4 h-4 text-teal-600" /> Admin Portal
                     </button>
                   )}
                   <div className="border-t border-slate-100 dark:border-slate-800 my-1" />

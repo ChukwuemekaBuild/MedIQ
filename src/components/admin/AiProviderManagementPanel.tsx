@@ -5,8 +5,6 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Cpu,
   FlaskConical,
   KeyRound,
@@ -51,7 +49,7 @@ interface ProviderModel {
   };
 }
 
-type ProviderGroupTier = "primary" | "dev_testing" | "deferred";
+type ProviderGroupTier = "primary" | "dev_testing";
 type AiExecutionEnvironment = "production" | "development" | "testing";
 
 interface ProviderView {
@@ -59,7 +57,6 @@ interface ProviderView {
   displayName: string;
   builtIn: boolean;
   providerTier: ProviderGroupTier;
-  deferred: boolean;
   paidOnly: false;
   allowedEnvironments: AiExecutionEnvironment[];
   adapter: string;
@@ -249,14 +246,12 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
 
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [accountIdDrafts, setAccountIdDrafts] = useState<Record<string, string>>({});
-  const [ollamaUrlDraft, setOllamaUrlDraft] = useState("");
   const [newModelDrafts, setNewModelDrafts] = useState<
     Record<string, { id: string; tier: "routine" | "reasoning" | "multimodal" }>
   >({});
   const [limitDrafts, setLimitDrafts] = useState<
     Record<string, { dailyRequests: string; monthlyRequests: string; dailyNeurons: string; rpm: string }>
   >({});
-  const [showDeferred, setShowDeferred] = useState(false);
   const [expandedSandbox, setExpandedSandbox] = useState<Record<string, boolean>>({});
   const [sandboxPrompts, setSandboxPrompts] = useState<Record<string, string>>({});
   const [sandboxRunningId, setSandboxRunningId] = useState<string | null>(null);
@@ -301,8 +296,6 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
         setProviders(list);
         setSettings(pJson.settings || null);
         setTasks(pJson.tasks || []);
-        const ol = list.find((p) => p.id === "ollama");
-        if (ol?.baseUrl) setOllamaUrlDraft(ol.baseUrl);
       } else {
         onNotify("err", pJson?.error || "Could not load AI providers.");
       }
@@ -321,8 +314,7 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
   }, [firebaseUser, isAdmin]);
 
   // All 6 approved providers receive equal status and routing eligibility
-  const approvedProviders = providers.filter((p) => p.providerTier !== "deferred" && !p.deferred);
-  const deferredProviders = providers.filter((p) => p.providerTier === "deferred" || p.deferred);
+  const approvedProviders = providers;
 
   const productionRouteOptions: {
     value: string;
@@ -706,7 +698,6 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
           const isRefreshing = refreshingId === p.id;
           const isSaving = savingId === p.id;
           const isDefault = settings?.defaultRoute?.providerId === p.id;
-          const isApproved = !p.deferred && p.providerTier !== "deferred";
           const sandboxOpen = !!expandedSandbox[p.id];
           const sandboxResult = sandboxResults[p.id];
 
@@ -727,19 +718,12 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
                     <span className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${st.cls}`}>
                       {st.label}
                     </span>
-                    {isApproved && (
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
-                        Approved Equal-Tier
-                      </span>
-                    )}
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                      Approved Equal-Tier
+                    </span>
                     {isDefault && (
                       <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
                         <Star className="w-3 h-3 fill-current" /> Default Route
-                      </span>
-                    )}
-                    {p.deferred && (
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
-                        Deferred — Not Active
                       </span>
                     )}
                     {p.freeEligibility.suspendedForPricingRisk && (
@@ -762,7 +746,7 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {isApproved && !isDefault && (
+                  {!isDefault && (
                     <button
                       type="button"
                       onClick={() => setAsDefaultProvider(p)}
@@ -846,77 +830,51 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
 
               {/* Credentials */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {p.requiresApiKey ? (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      API Key{" "}
-                      {p.hasKey ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          ({p.keySource === "env" ? "server secret" : "encrypted"} {p.keyMask})
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">(not configured)</span>
-                      )}
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="password"
-                        value={keyDrafts[p.id] || ""}
-                        onChange={(e) => setKeyDrafts({ ...keyDrafts, [p.id]: e.target.value })}
-                        placeholder={p.hasKey ? "Enter new key to replace..." : `Paste ${p.displayName} API key`}
-                        className="flex-1 px-3 py-1.5 rounded-lg text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
-                        autoComplete="off"
-                      />
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    API Key{" "}
+                    {p.hasKey ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        ({p.keySource === "env" ? "server secret" : "encrypted"} {p.keyMask})
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">(not configured)</span>
+                    )}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={keyDrafts[p.id] || ""}
+                      onChange={(e) => setKeyDrafts({ ...keyDrafts, [p.id]: e.target.value })}
+                      placeholder={p.hasKey ? "Enter new key to replace..." : `Paste ${p.displayName} API key`}
+                      className="flex-1 px-3 py-1.5 rounded-lg text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSaving || !keyDrafts[p.id]?.trim()}
+                      onClick={async () => {
+                        const val = keyDrafts[p.id]?.trim();
+                        if (!val) return;
+                        await updateProvider(p.id, { apiKey: val }, `${p.displayName} key saved securely.`);
+                        setKeyDrafts((prev) => ({ ...prev, [p.id]: "" }));
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 disabled:opacity-40 cursor-pointer"
+                    >
+                      Save Key
+                    </button>
+                    {p.keySource === "stored" && (
                       <button
                         type="button"
-                        disabled={isSaving || !keyDrafts[p.id]?.trim()}
-                        onClick={async () => {
-                          const val = keyDrafts[p.id]?.trim();
-                          if (!val) return;
-                          await updateProvider(p.id, { apiKey: val }, `${p.displayName} key saved securely.`);
-                          setKeyDrafts((prev) => ({ ...prev, [p.id]: "" }));
-                        }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 disabled:opacity-40 cursor-pointer"
+                        onClick={() => updateProvider(p.id, { clearApiKey: true }, `${p.displayName} stored key cleared.`)}
+                        className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                        title="Clear stored key"
                       >
-                        Save Key
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                      {p.keySource === "stored" && (
-                        <button
-                          type="button"
-                          onClick={() => updateProvider(p.id, { clearApiKey: true }, `${p.displayName} stored key cleared.`)}
-                          className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                          title="Clear stored key"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                    )}
                   </div>
-                ) : (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Local / Self-Hosted Ollama Server URL (no API key needed)
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={ollamaUrlDraft}
-                        onChange={(e) => setOllamaUrlDraft(e.target.value)}
-                        placeholder="http://127.0.0.1:11434"
-                        className="flex-1 px-3 py-1.5 rounded-lg text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateProvider(p.id, { baseUrl: ollamaUrlDraft.trim() }, "Ollama server URL saved.")
-                        }
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 cursor-pointer"
-                      >
-                        Save URL
-                      </button>
-                    </div>
-                  </div>
-                )}
+                </div>
 
                 {p.requiresAccountId ? (
                   <div>
@@ -1131,8 +1089,7 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
               </div>
 
               {/* Expandable Test Prompt Sandbox (available equally on all 6 approved providers) */}
-              {isApproved && (
-                <div className="pt-1">
+              <div className="pt-1">
                   <button
                     type="button"
                     onClick={() => setExpandedSandbox((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
@@ -1194,8 +1151,7 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
                       )}
                     </div>
                   )}
-                </div>
-              )}
+              </div>
 
               {/* Last test & last error status */}
               {(p.lastTest?.message || p.lastError) && (
@@ -1232,31 +1188,6 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
                 </div>
               </div>
               <div className="grid grid-cols-1 gap-4">{approvedProviders.map(renderProviderCard)}</div>
-            </section>
-
-            {/* Deferred Providers (Collapsible, Untested) */}
-            <section className="space-y-3">
-              <button
-                type="button"
-                onClick={() => setShowDeferred((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer text-left"
-              >
-                <div>
-                  <div className="text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    {showDeferred ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                    Deferred Providers ({deferredProviders.length})
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 pl-6">
-                    Not tested or active unless separately authorized. Adapters remain available for future opt-in.
-                  </p>
-                </div>
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-                  {showDeferred ? "Hide" : "Show"}
-                </span>
-              </button>
-              {showDeferred && (
-                <div className="grid grid-cols-1 gap-4">{deferredProviders.map(renderProviderCard)}</div>
-              )}
             </section>
           </div>
         );
@@ -1616,19 +1547,12 @@ export const AiProviderManagementPanel: React.FC<AiProviderManagementPanelProps>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {(usage.byProvider || []).map((row: any) => {
                     const sm = STATUS_META[row.status as ProviderStatus] || STATUS_META.not_configured;
-                    const isDeferred = row.providerTier === "deferred";
                     return (
                       <tr key={row.providerId}>
                         <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{row.displayName}</td>
                         <td className="py-2 px-3">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
-                              isDeferred
-                                ? "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
-                                : "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300"
-                            }`}
-                          >
-                            {isDeferred ? "Deferred" : "Approved"}
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300">
+                            Approved
                           </span>
                         </td>
                         <td className="py-2 px-3">

@@ -4,6 +4,7 @@ import type {
   AiEngineSettings,
   AiSafetyAlert,
   AiTaskKey,
+  AiTimeoutSettings,
   ProviderConnectionStatus,
   SafeProviderView,
   StoredProviderConfig,
@@ -73,7 +74,7 @@ export function clearSafetyAlerts() {
 }
 
 // ==========================================
-// PROVIDER CONFIG STORE (9 Free-Only Providers)
+// PROVIDER CONFIG STORE (6 Approved Free-Only Providers)
 // ==========================================
 let providers: StoredProviderConfig[] = (() => {
   const defaults = buildDefaultBuiltInProviders();
@@ -95,7 +96,7 @@ let providers: StoredProviderConfig[] = (() => {
         def.providerTier === "primary" &&
         (s.providerTier === "dev_testing" || s.freeEligibility?.restrictedToTesting === true);
 
-      const mergedModels =
+      let mergedModels =
         Array.isArray(s.models) && s.models.length > 0
           ? upgradedFromDevTesting
             ? s.models.map((m: any) =>
@@ -113,6 +114,41 @@ let providers: StoredProviderConfig[] = (() => {
             : s.models
           : def.models;
 
+      let resolvedDefaultModel = typeof s.defaultModel === "string" && s.defaultModel.trim() ? s.defaultModel.trim() : def.defaultModel;
+
+      // Migrate retired / invalid built-in model IDs from persisted snapshots
+      if (def.id === "cohere") {
+        const hadLegacy404 = mergedModels.some((m: any) => m?.id === "c4ai-command-r7b-12-2024");
+        if (hadLegacy404 || resolvedDefaultModel === "c4ai-command-r7b-12-2024") {
+          const withoutLegacy = mergedModels.filter((m: any) => m?.id !== "c4ai-command-r7b-12-2024");
+          const existingIds = new Set(withoutLegacy.map((m: any) => m?.id));
+          mergedModels = [...def.models.filter((m) => !existingIds.has(m.id)), ...withoutLegacy];
+          if (resolvedDefaultModel === "c4ai-command-r7b-12-2024") {
+            resolvedDefaultModel = def.defaultModel;
+          }
+        }
+      } else if (def.id === "nvidia") {
+        const retiredNvidia = new Set(["nvidia/llama-3.1-nemotron-nano-8b-v1", "meta/llama-3.3-70b-instruct"]);
+        if (mergedModels.some((m: any) => retiredNvidia.has(m?.id)) || retiredNvidia.has(resolvedDefaultModel)) {
+          const activeSaved = mergedModels.filter((m: any) => !retiredNvidia.has(m?.id));
+          const existingIds = new Set(activeSaved.map((m: any) => m?.id));
+          mergedModels = [...def.models.filter((m) => !existingIds.has(m.id)), ...activeSaved];
+          if (retiredNvidia.has(resolvedDefaultModel)) {
+            resolvedDefaultModel = def.defaultModel;
+          }
+        }
+      } else if (def.id === "openrouter") {
+        const retiredOpenRouter = new Set(["google/gemma-3-27b-it:free"]);
+        if (mergedModels.some((m: any) => retiredOpenRouter.has(m?.id)) || retiredOpenRouter.has(resolvedDefaultModel)) {
+          const activeSaved = mergedModels.filter((m: any) => !retiredOpenRouter.has(m?.id));
+          const existingIds = new Set(activeSaved.map((m: any) => m?.id));
+          mergedModels = [...activeSaved, ...def.models.filter((m) => !existingIds.has(m.id))];
+          if (retiredOpenRouter.has(resolvedDefaultModel)) {
+            resolvedDefaultModel = def.defaultModel;
+          }
+        }
+      }
+
       const mergedCapabilities =
         upgradedFromDevTesting
           ? Array.from(new Set([...(Array.isArray(s.capabilities) ? s.capabilities : []), ...def.capabilities]))
@@ -125,14 +161,14 @@ let providers: StoredProviderConfig[] = (() => {
         ...s,
         builtIn: true,
         providerTier: def.providerTier,
-        deferred: Boolean(def.deferred),
         adapter: def.adapter,
         requiresApiKey: def.requiresApiKey,
         requiresAccountId: def.requiresAccountId,
         envKeyName: def.envKeyName,
         envKeyAliases: def.envKeyAliases,
         envAccountIdName: def.envAccountIdName,
-        baseUrl: def.id === "ollama" ? s.baseUrl || def.baseUrl : def.baseUrl,
+        baseUrl: def.baseUrl,
+        defaultModel: resolvedDefaultModel,
         enabled: upgradedFromDevTesting ? true : typeof s.enabled === "boolean" ? s.enabled : def.enabled,
         allowPrivateTasks: upgradedFromDevTesting
           ? def.allowPrivateTasks
@@ -141,7 +177,16 @@ let providers: StoredProviderConfig[] = (() => {
           : def.allowPrivateTasks,
         models: mergedModels,
         capabilities: mergedCapabilities,
-        requestSettings: { ...def.requestSettings, ...(s.requestSettings || {}) },
+        requestSettings: {
+          ...def.requestSettings,
+          ...(s.requestSettings || {}),
+          timeoutMs:
+            !s.requestSettings?.timeoutMs ||
+            s.requestSettings.timeoutMs === 45_000 ||
+            s.requestSettings.timeoutMs === 30_000
+              ? def.requestSettings.timeoutMs
+              : s.requestSettings.timeoutMs,
+        },
         freeLimits: { ...def.freeLimits, ...(s.freeLimits || {}) },
         freeQuota: def.freeQuota,
         freeEligibility: {
@@ -152,7 +197,7 @@ let providers: StoredProviderConfig[] = (() => {
                 suspensionReason: s.freeEligibility.suspensionReason,
               }
             : {}),
-          // Preserve admin-saved productionAllowed for primary providers; keep deferred locked out
+          // Preserve admin-saved productionAllowed for primary providers
           restrictedToTesting: def.freeEligibility.restrictedToTesting,
           productionAllowed:
             def.providerTier !== "primary" || def.freeEligibility.restrictedToTesting
@@ -282,10 +327,6 @@ export function computeProviderStatus(
   if (provider.lastTest?.status === "connection_tested") {
     return "connection_tested";
   }
-  if (!provider.requiresApiKey) {
-    // Ollama must be live-tested before claiming verified/connected
-    return provider.lastTest?.status || "configured";
-  }
   return "configured";
 }
 
@@ -303,7 +344,6 @@ export function toSafeProviderView(
     displayName: provider.displayName,
     builtIn: provider.builtIn,
     providerTier: provider.providerTier,
-    deferred: Boolean(provider.deferred),
     paidOnly: false,
     allowedEnvironments: getAllowedEnvironmentsForProvider(provider),
     adapter: provider.adapter,
@@ -351,7 +391,7 @@ export function saveOrUpdateProvider(
   const now = new Date().toISOString();
   const existingIdx = providers.findIndex((p) => p.id === incoming.id);
   if (existingIdx < 0) {
-    throw new Error(`Unknown provider "${incoming.id}". Only the 6 approved and 3 deferred built-in providers are supported.`);
+    throw new Error(`Unknown provider "${incoming.id}". Only the 6 approved built-in providers are supported.`);
   }
   const existing = providers[existingIdx];
 
@@ -376,7 +416,7 @@ export function saveOrUpdateProvider(
       typeof incoming.accountId === "string" && incoming.accountId.trim().length > 0 && !incoming.accountId.includes("••••")
         ? incoming.accountId.trim()
         : existing.accountId,
-    baseUrl: existing.id === "ollama" && incoming.baseUrl !== undefined ? incoming.baseUrl : existing.baseUrl,
+    baseUrl: existing.baseUrl,
     encryptedApiKey,
     models: Array.isArray(incoming.models) && incoming.models.length > 0 ? incoming.models : existing.models,
     defaultModel: incoming.defaultModel ? incoming.defaultModel.trim() : existing.defaultModel,
@@ -464,6 +504,41 @@ export function suspendProviderForPricingRisk(providerId: string, reason: string
 // ==========================================
 // ROUTING, FALLBACK ORDER & GLOBAL LIMITS
 // ==========================================
+function clampMs(val: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+export const DEFAULT_AI_TIMEOUTS: AiTimeoutSettings = {
+  interactiveAttemptMs: clampMs(process.env.AI_INTERACTIVE_TIMEOUT_MS, 18_000, 5_000, 30_000),
+  interactiveDeadlineMs: clampMs(process.env.AI_INTERACTIVE_DEADLINE_MS, 36_000, 10_000, 60_000),
+  heavyAttemptMs: clampMs(process.env.AI_HEAVY_TIMEOUT_MS, 25_000, 8_000, 45_000),
+  heavyDeadlineMs: clampMs(process.env.AI_HEAVY_DEADLINE_MS, 45_000, 15_000, 90_000),
+};
+
+function sanitizeTimeouts(
+  incoming?: Partial<AiTimeoutSettings>,
+  base: AiTimeoutSettings = DEFAULT_AI_TIMEOUTS
+): AiTimeoutSettings {
+  const interactiveAttemptMs = clampMs(incoming?.interactiveAttemptMs, base.interactiveAttemptMs, 5_000, 30_000);
+  const interactiveDeadlineMs = Math.max(
+    interactiveAttemptMs,
+    clampMs(incoming?.interactiveDeadlineMs, base.interactiveDeadlineMs, 10_000, 60_000)
+  );
+  const heavyAttemptMs = clampMs(incoming?.heavyAttemptMs, base.heavyAttemptMs, 8_000, 45_000);
+  const heavyDeadlineMs = Math.max(
+    heavyAttemptMs,
+    clampMs(incoming?.heavyDeadlineMs, base.heavyDeadlineMs, 15_000, 90_000)
+  );
+  return {
+    interactiveAttemptMs,
+    interactiveDeadlineMs,
+    heavyAttemptMs,
+    heavyDeadlineMs,
+  };
+}
+
 function buildDefaultSettings(): AiEngineSettings {
   const legacy = readJsonFile<any>(LEGACY_CONFIG_FILE, null);
   const routineModel = "gemini-3.5-flash-lite";
@@ -477,9 +552,9 @@ function buildDefaultSettings(): AiEngineSettings {
       { providerId: "gemini", model: routineModel },
       { providerId: "groq", model: "qwen/qwen3.8-27b" },
       { providerId: "openrouter", model: "openrouter/free" },
+      { providerId: "cohere", model: "command-r7b-12-2024" },
+      { providerId: "nvidia", model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning" },
       { providerId: "cloudflare", model: "@cf/meta/llama-3.1-8b-instruct" },
-      { providerId: "cohere", model: "c4ai-command-r7b-12-2024" },
-      { providerId: "nvidia", model: "nvidia/llama-3.1-nemotron-nano-8b-v1" },
     ],
     taskRoutes: {
       generate_questions: { providerId: "gemini", model: routineModel },
@@ -490,8 +565,8 @@ function buildDefaultSettings(): AiEngineSettings {
       study_plan: { providerId: "gemini", model: routineModel },
       weakness_analysis: { providerId: "gemini", model: routineModel },
       predictive_exam: { providerId: "gemini", model: routineModel },
-      tutor: { providerId: "gemini", model: reasoningModel },
-      explore: { providerId: "gemini", model: reasoningModel },
+      tutor: { providerId: "gemini", model: routineModel },
+      explore: { providerId: "gemini", model: routineModel },
       external_research: { providerId: "gemini", model: reasoningModel },
       ask_textbook: { providerId: "gemini", model: reasoningModel },
       textbook_process: { providerId: "gemini", model: reasoningModel },
@@ -503,6 +578,7 @@ function buildDefaultSettings(): AiEngineSettings {
         typeof legacy?.dailyLimitPerUser === "number" ? legacy.dailyLimitPerUser : 60,
       alertThresholdPct: 80,
     },
+    timeouts: { ...DEFAULT_AI_TIMEOUTS },
     enableExternalSearch:
       typeof legacy?.enableExternalSearch === "boolean" ? legacy.enableExternalSearch : true,
     updatedAt: new Date().toISOString(),
@@ -515,7 +591,7 @@ let engineSettings: AiEngineSettings = (() => {
   const validRoute = (r?: TaskRoute) => {
     if (!r?.providerId || !r?.model || isBlockedPaidProvider(r.providerId, r.model)) return false;
     const p = getStoredProviderById(r.providerId);
-    return Boolean(p && p.providerTier === "primary" && !p.deferred && p.freeEligibility.productionAllowed);
+    return Boolean(p && p.providerTier === "primary" && p.freeEligibility.productionAllowed);
   };
 
   const cleanFallback = Array.isArray(saved.fallbackOrder)
@@ -548,6 +624,7 @@ let engineSettings: AiEngineSettings = (() => {
           ? saved.globalLimits.alertThresholdPct
           : defaults.globalLimits.alertThresholdPct,
     },
+    timeouts: sanitizeTimeouts(saved.timeouts, defaults.timeouts),
     enableExternalSearch:
       typeof saved.enableExternalSearch === "boolean"
         ? saved.enableExternalSearch
@@ -591,6 +668,9 @@ export function saveEngineSettings(patch: Partial<AiEngineSettings>, updatedBy?:
               : engineSettings.globalLimits.alertThresholdPct,
         }
       : engineSettings.globalLimits,
+    timeouts: patch.timeouts
+      ? sanitizeTimeouts(patch.timeouts, engineSettings.timeouts || DEFAULT_AI_TIMEOUTS)
+      : engineSettings.timeouts || DEFAULT_AI_TIMEOUTS,
     enableExternalSearch:
       typeof patch.enableExternalSearch === "boolean"
         ? patch.enableExternalSearch

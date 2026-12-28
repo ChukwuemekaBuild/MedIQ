@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { X, Search, Brain, ArrowRight, Compass, BookOpen, Layers } from "lucide-react";
+import { X, Search, Brain, ArrowRight, FileText, BookOpen, Layers } from "lucide-react";
 import { MOCK_SUBJECTS, MOCK_QUESTIONS } from "../data/mockData";
 import { AcademicCourse, Question } from "../types";
 
@@ -22,7 +22,7 @@ const FEATURE_SHORTCUTS = [
   { tab: "analytics", label: "Performance Analytics", desc: "Exam scores, trends & weak topics" },
   { tab: "study-planner", label: "Study Planner", desc: "Weekly timetables, goals & streaks" },
   { tab: "ai-tutor", label: "AI Tutor", desc: "Step-by-step help & voice mode" },
-  { tab: "community", label: "Community", desc: "Discussions, chats, groups & peer tutoring" },
+  { tab: "notes-resources", label: "Notes & Resources", desc: "Saved explanations, study notes & links" },
 ];
 
 export const SearchModal: React.FC<SearchModalProps> = ({
@@ -149,12 +149,12 @@ export const SearchModal: React.FC<SearchModalProps> = ({
           {onNavigate && (
             <button
               onClick={() => {
-                onNavigate("community");
+                onNavigate("notes-resources");
                 onClose();
               }}
               className="px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-semibold flex items-center gap-1.5"
             >
-              <Compass className="w-3.5 h-3.5" /> Community
+              <FileText className="w-3.5 h-3.5" /> Notes &amp; Resources
             </button>
           )}
         </div>

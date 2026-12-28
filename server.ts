@@ -13,6 +13,8 @@ import {
   APPROVED_MODELS,
   CACHE_TTL_MS,
   FREE_ONLY_MODE,
+  FRIENDLY_AI_TIMEOUT_MESSAGE,
+  FRIENDLY_AI_UNAVAILABLE_MESSAGE,
   MODEL_FLASH_LITE,
   MODEL_HELIUM,
   MODEL_METADATA,
@@ -33,6 +35,7 @@ import {
   isApprovedModel,
   isModelCoolingDown,
   isRateLimitError,
+  isTimeoutError,
   listSafeProviders,
   refreshProviderModelsAndPricing,
   resolvePreferredModel,
@@ -197,10 +200,14 @@ function extractCitations(interaction: any): { title: string; url: string; acces
   return sources;
 }
 
-// Safely parse JSON text emitted by Gemini
+// Safely parse JSON text emitted by AI providers
 function safeParseJson<T>(raw: string | undefined, fallback: T): T {
   if (!raw) return fallback;
-  const trimmed = raw.trim().replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
   try {
     return JSON.parse(trimmed) as T;
   } catch {
@@ -229,7 +236,7 @@ function aiRateLimit(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-// Safe error message formatter
+// Safe error message formatter (never exposes credentials, stack traces, or internal provider chains)
 function handleGeminiError(res: Response, error: any, context: string) {
   if (isRateLimitError(error)) {
     const retryAfter = extractRetryDelay(error);
@@ -243,15 +250,30 @@ function handleGeminiError(res: Response, error: any, context: string) {
         : "The free-tier AI quota is temporarily exhausted. Please wait and retry shortly, or attach a billing-enabled API key in Settings > Secrets for higher limits.",
     });
   }
+  if (isTimeoutError(error)) {
+    console.warn(`[AI Timeout] ${context}: ${error?.message || "request timed out"}`);
+    return res.status(504).json({
+      success: false,
+      code: "AI_TIMEOUT",
+      error: FRIENDLY_AI_TIMEOUT_MESSAGE,
+    });
+  }
   console.error(`${context} Error:`, error?.message || error);
   const status = Number(error?.status || error?.code || 500);
-  const rawMsg = error?.message || `Failed to complete ${context}. Please check configuration and try again.`;
+  const rawMsg = typeof error?.message === "string" ? error.message.split("\n")[0] : "";
+  const isSafeGatewayMsg =
+    rawMsg === FRIENDLY_AI_UNAVAILABLE_MESSAGE || rawMsg === FRIENDLY_AI_TIMEOUT_MESSAGE;
   const message =
     status === 403 || status === 401
       ? `API key authorization failed for ${context}. Please check your API key in Settings > Secrets.`
-      : rawMsg;
+      : isSafeGatewayMsg
+      ? rawMsg
+      : status === 503
+      ? FRIENDLY_AI_UNAVAILABLE_MESSAGE
+      : `Unable to complete ${context} right now. Please try again in a moment.`;
   res.status(status >= 400 && status < 600 ? status : 500).json({
     success: false,
+    ...(status === 503 ? { code: "AI_UNAVAILABLE" } : {}),
     error: message,
   });
 }
@@ -345,7 +367,6 @@ app.get("/api/ai/providers/status", (req, res) => {
       configured: p.hasKey && p.hasAccountId,
       enabled: p.enabled,
       providerTier: p.providerTier,
-      deferred: p.deferred,
       paidOnly: false,
       allowedEnvironments: p.allowedEnvironments,
       connectionStatus: p.connectionStatus,
@@ -371,7 +392,7 @@ app.get("/api/ai/providers/status", (req, res) => {
   }
   const settings = getEngineSettings();
   const eligibleModels = safeProviders
-    .filter((p) => p.providerTier === "primary" && !p.deferred)
+    .filter((p) => p.providerTier === "primary")
     .flatMap((p) =>
       p.models
         .filter((m) => m.freeStatus === "verified_free")
@@ -395,9 +416,8 @@ app.get("/api/ai/providers/status", (req, res) => {
     defaultModel: settings.defaultRoute?.model || cfg.defaultModel,
     providers: providersMap,
     primaryCount: safeProviders.filter((p) => p.providerTier === "primary").length,
-    approvedProvidersCount: safeProviders.filter((p) => p.providerTier === "primary" && !p.deferred).length,
+    approvedProvidersCount: safeProviders.filter((p) => p.providerTier === "primary").length,
     devTestingCount: safeProviders.filter((p) => p.providerTier === "dev_testing").length,
-    deferredCount: safeProviders.filter((p) => p.providerTier === "deferred").length,
     activeProvidersCount: safeProviders.filter(
       (p) => p.providerTier === "primary" && p.enabled && p.hasKey && p.hasAccountId && p.freeEligibility.productionAllowed && !p.quotaExhaustedToday
     ).length,
@@ -542,6 +562,7 @@ app.post("/api/admin/ai-routing", async (req, res) => {
         fallbackOrder: body.fallbackOrder,
         taskRoutes: body.taskRoutes,
         globalLimits: body.globalLimits,
+        timeouts: body.timeouts,
         enableExternalSearch: body.enableExternalSearch,
       },
       auth.email || auth.uid
@@ -643,7 +664,7 @@ app.post("/api/ai/explore", aiRateLimit, async (req, res) => {
       useSearch,
     });
 
-    const { interaction, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "explore",
       actorKey: getActorKey(req),
@@ -676,77 +697,73 @@ Organise your response with clear Markdown sections:
       },
     });
 
-    const rawText = interaction.output_text || "";
-    const externalSources = extractCitations(interaction);
-
-    // Parse sections lightly while preserving full rich markdown text
-    const extractSection = (heading: string) => {
-      const regex = new RegExp(`###\\s*${heading}[^\\n]*\\n([\\s\\S]*?)(?=\\n###\\s|$)`, "i");
-      const match = rawText.match(regex);
-      return match ? match[1].trim() : "";
-    };
-
-    const directAnswer = extractSection("Direct Answer") || rawText.slice(0, 600);
-    const detailedExplanation = extractSection("Detailed Explanation") || rawText;
-    const subtopicsRaw = extractSection("Key Subtopics");
-    const defsRaw = extractSection("Important Definitions");
-    const relatedRaw = extractSection("Related Study Questions");
-    const reliabilityNote = extractSection("Reliability");
-
-    const toBullets = (txt: string) =>
-      txt
-        .split("\n")
-        .map((l) => l.replace(/^[-*\d.)\s]+/, "").trim())
-        .filter((l) => l.length > 2)
-        .slice(0, 8);
-
-    const definitions = toBullets(defsRaw).map((line) => {
-      const idx = line.indexOf(":");
-      if (idx > 0) {
-        return { term: line.slice(0, idx).replace(/\*\*/g, "").trim(), definition: line.slice(idx + 1).trim() };
-      }
-      return { term: "Key Concept", definition: line };
-    });
-
-    const sourceScope: "internal" | "external" | "hybrid" =
-      hasInternal && externalSources.length > 0
-        ? "hybrid"
-        : externalSources.length > 0
-        ? "external"
-        : hasInternal
-        ? "internal"
-        : "external";
-
     res.json({
       success: true,
+      provider: usedProvider,
       model: usedModel,
       cached,
       fallbackUsed,
-      result: {
-        query,
-        sourceScope,
-        directAnswer,
-        detailedExplanation,
-        subtopics: toBullets(subtopicsRaw),
-        definitions,
-        relatedQuestions: toBullets(relatedRaw),
-        internalMatches: internalMatches.map((m) => ({
-          title: m.title,
-          url: "",
-          origin: "internal" as const,
-          snippet: m.snippet,
-        })),
-        externalSources: externalSources.map((s) => ({
-          ...s,
-          origin: "external" as const,
-        })),
-        reliabilityNote:
-          reliabilityNote ||
-          (externalSources.length > 0
-            ? `Grounded with ${externalSources.length} verified web source(s). Educational use only.`
-            : "Answered using MedIQ AI educational synthesis. Verify critical clinical guidelines independently."),
-        createdAt: new Date().toISOString(),
-      },
+      result: (() => {
+        const rawText = interaction.output_text || "";
+        const externalSources = extractCitations(interaction);
+        const extractSection = (heading: string) => {
+          const regex = new RegExp(`###\\s*${heading}[^\\n]*\\n([\\s\\S]*?)(?=\\n###\\s|$)`, "i");
+          const match = rawText.match(regex);
+          return match ? match[1].trim() : "";
+        };
+        const directAnswer = extractSection("Direct Answer") || rawText.slice(0, 600);
+        const detailedExplanation = extractSection("Detailed Explanation") || rawText;
+        const subtopicsRaw = extractSection("Key Subtopics");
+        const defsRaw = extractSection("Important Definitions");
+        const relatedRaw = extractSection("Related Study Questions");
+        const reliabilityNote = extractSection("Reliability");
+        const toBullets = (txt: string) =>
+          txt
+            .split("\n")
+            .map((l) => l.replace(/^[-*\d.)\s]+/, "").trim())
+            .filter((l) => l.length > 2)
+            .slice(0, 8);
+        const definitions = toBullets(defsRaw).map((line) => {
+          const idx = line.indexOf(":");
+          if (idx > 0) {
+            return { term: line.slice(0, idx).replace(/\*\*/g, "").trim(), definition: line.slice(idx + 1).trim() };
+          }
+          return { term: "Key Concept", definition: line };
+        });
+        const sourceScope: "internal" | "external" | "hybrid" =
+          hasInternal && externalSources.length > 0
+            ? "hybrid"
+            : externalSources.length > 0
+            ? "external"
+            : hasInternal
+            ? "internal"
+            : "external";
+        return {
+          query,
+          sourceScope,
+          directAnswer,
+          detailedExplanation,
+          subtopics: toBullets(subtopicsRaw),
+          definitions,
+          relatedQuestions: toBullets(relatedRaw),
+          internalMatches: internalMatches.map((m) => ({
+            title: m.title,
+            url: "",
+            origin: "internal" as const,
+            snippet: m.snippet,
+          })),
+          externalSources: externalSources.map((s) => ({
+            ...s,
+            origin: "external" as const,
+          })),
+          reliabilityNote:
+            reliabilityNote ||
+            (externalSources.length > 0
+              ? `Grounded with ${externalSources.length} verified web source(s). Educational use only.`
+              : "Answered using MedIQ AI educational synthesis. Verify critical clinical guidelines independently."),
+          createdAt: new Date().toISOString(),
+        };
+      })(),
     });
   } catch (error) {
     handleGeminiError(res, error, "MedIQ Explore");
@@ -811,7 +828,7 @@ Adaptation rules:
       ? `Previous conversation:\n${transcript}\n\nStudent's new message:\n${message}`
       : message;
 
-    const { interaction, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "tutor",
       actorKey: getActorKey(req),
@@ -826,6 +843,7 @@ Adaptation rules:
     res.json({
       success: true,
       reply: interaction.output_text || "I could not generate a response. Please rephrase your question.",
+      provider: usedProvider,
       model: usedModel,
       cached,
       fallbackUsed,
@@ -878,7 +896,7 @@ app.post("/api/ai/generate-questions", aiRateLimit, async (req, res) => {
     });
 
     const bypassCache = Boolean(req.body?.bypassCache);
-    const { interaction, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "generate_questions",
       actorKey: getActorKey(req),
@@ -887,6 +905,13 @@ app.post("/api/ai/generate-questions", aiRateLimit, async (req, res) => {
       cacheTtlMs: CACHE_TTL_MS.questions,
       courseCode: normalizedCourseCode || undefined,
       bypassCache,
+      validateResponse: (rawText: string) => {
+        const parsed = safeParseJson<any[]>(rawText, []);
+        if (!Array.isArray(parsed) || validateGeneratedQuestions(parsed, questionType).length === 0) {
+          return "Generated questions failed schema validation.";
+        }
+        return true;
+      },
       params: {
         generation_config: { thinking_level: "low" },
         store: false,
@@ -966,6 +991,7 @@ Rules:
 
     res.json({
       success: true,
+      provider: usedProvider,
       model: usedModel,
       cached,
       fallbackUsed,
@@ -990,7 +1016,7 @@ app.post("/api/ai/explain", aiRateLimit, async (req, res) => {
       detailLevel: detailLevel || "In-depth",
       query: query || "",
     });
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "explain",
       actorKey: getActorKey(req),
@@ -1012,7 +1038,7 @@ Structure with Markdown headings, bullet points, laboratory/clinical correlation
         store: false,
       },
     });
-    res.json({ success: true, model: usedModel, cached, text: interaction.output_text || "" });
+    res.json({ success: true, provider: usedProvider, model: usedModel, cached, fallbackUsed, text: interaction.output_text || "" });
   } catch (error) {
     handleGeminiError(res, error, "AI Explain");
   }
@@ -1031,7 +1057,7 @@ app.post("/api/ai/quiz-generator", aiRateLimit, async (req, res) => {
       difficulty,
       count: safeCount,
     });
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "quiz_generator",
       actorKey: getActorKey(req),
@@ -1039,6 +1065,13 @@ app.post("/api/ai/quiz-generator", aiRateLimit, async (req, res) => {
       cacheNamespace: "quiz",
       cacheTtlMs: CACHE_TTL_MS.quiz,
       courseCode: normalizedCode || undefined,
+      validateResponse: (rawText: string) => {
+        const parsed = safeParseJson<any[]>(rawText, []);
+        if (!Array.isArray(parsed) || validateGeneratedQuestions(parsed, "mcq").length === 0) {
+          return "Generated quiz items failed schema validation.";
+        }
+        return true;
+      },
       params: {
         generation_config: { thinking_level: "low" },
         store: false,
@@ -1082,7 +1115,7 @@ app.post("/api/ai/quiz-generator", aiRateLimit, async (req, res) => {
         reference: normalizedCode || topic,
       },
     }));
-    res.json({ success: true, model: usedModel, cached, questions });
+    res.json({ success: true, provider: usedProvider, model: usedModel, cached, fallbackUsed, questions });
   } catch (error) {
     handleGeminiError(res, error, "AI Quiz Generator");
   }
@@ -1110,7 +1143,7 @@ app.post("/api/ai/flashcards", aiRateLimit, async (req, res) => {
       sourceDigest: hasSource ? hashDigest(String(sourceText).trim().slice(0, 12000)) : "none",
     });
 
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "flashcards",
       actorKey: getActorKey(req),
@@ -1118,6 +1151,16 @@ app.post("/api/ai/flashcards", aiRateLimit, async (req, res) => {
       cacheNamespace: "flashcards",
       cacheTtlMs: CACHE_TTL_MS.flashcards,
       courseCode: normalizedCode || undefined,
+      validateResponse: (rawText: string) => {
+        const parsed = safeParseJson<any[]>(rawText, []);
+        const valid = Array.isArray(parsed)
+          ? parsed.filter((c) => c && typeof c.front === "string" && c.front.trim() && typeof c.back === "string" && c.back.trim())
+          : [];
+        if (valid.length === 0) {
+          return "Generated flashcards failed schema validation.";
+        }
+        return true;
+      },
       params: {
         generation_config: { thinking_level: "low" },
         store: false,
@@ -1163,7 +1206,7 @@ ${hasSource ? `Source Material (${sourceTitle || "Course Textbook"}):\n${String(
         repetitions: 0,
         nextReviewDate: today,
       }));
-    res.json({ success: true, model: usedModel, cached, flashcards: cards });
+    res.json({ success: true, provider: usedProvider, model: usedModel, cached, fallbackUsed, flashcards: cards });
   } catch (error) {
     handleGeminiError(res, error, "AI Flashcards");
   }
@@ -1178,7 +1221,7 @@ app.post("/api/ai/summary", aiRateLimit, async (req, res) => {
       topic: topic || "General",
       textDigest: hashDigest(String(text || "").trim().slice(0, 12000)),
     });
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "summary",
       actorKey: getActorKey(req),
@@ -1195,7 +1238,7 @@ ${text || `Provide a high-yield study sheet for ${topic} in ${subject}.`}
 Include: High-Yield Points, Common Exam Pitfalls & Mnemonics, Diagnostic / Laboratory Highlights, and Clinical Correlation Summary.`,
       },
     });
-    res.json({ success: true, model: usedModel, cached, summary: interaction.output_text || "" });
+    res.json({ success: true, provider: usedProvider, model: usedModel, cached, fallbackUsed, summary: interaction.output_text || "" });
   } catch (error) {
     handleGeminiError(res, error, "AI Summary");
   }
@@ -1205,7 +1248,7 @@ app.post("/api/ai/study-plan", aiRateLimit, async (req, res) => {
   try {
     const { subjects, examTarget, examDate, hoursPerWeek, weakTopics = [], userType } = req.body || {};
     const client = getAIClient();
-    const { interaction, model: usedModel } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "study_plan",
       actorKey: getActorKey(req),
@@ -1253,7 +1296,7 @@ Target Hours/Week: ${hoursPerWeek || 15}.`,
       weeklySchedule: [],
       highYieldTips: [],
     });
-    res.json({ success: true, model: usedModel, studyPlan });
+    res.json({ success: true, provider: usedProvider, model: usedModel, fallbackUsed, studyPlan });
   } catch (error) {
     handleGeminiError(res, error, "AI Study Plan");
   }
@@ -1286,7 +1329,7 @@ app.post("/api/ai/weakness-analysis", aiRateLimit, async (req, res) => {
       date: a.date,
     }));
 
-    const { interaction, model: usedModel } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "weakness_analysis",
       actorKey: getActorKey(req),
@@ -1332,7 +1375,9 @@ Identify weak topics strictly from the observed accuracy, recommend study action
 
     res.json({
       success: true,
+      provider: usedProvider,
       model: usedModel,
+      fallbackUsed,
       analysis: safeParseJson(interaction.output_text, { summary: "Insufficient data", weakAreas: [], revisionPlan: [] }),
     });
   } catch (error) {
@@ -1344,7 +1389,7 @@ app.post("/api/ai/predictive-exam", aiRateLimit, async (req, res) => {
   try {
     const { subject = "Medical Laboratory Science", syllabusTopics = "", textbookSummary = "" } = req.body || {};
     const client = getAIClient();
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
+    const { interaction, providerId: usedProvider, model: usedModel, cached, fallbackUsed } = await executeAiInteraction({
       client,
       feature: "predictive_exam",
       actorKey: getActorKey(req),
@@ -1404,7 +1449,7 @@ Include 4 high-yield study topics and 5 practice MCQs.`,
       highYieldTopics: [],
       practiceQuestions: [],
     });
-    res.json({ success: true, model: usedModel, cached, data });
+    res.json({ success: true, provider: usedProvider, model: usedModel, cached, fallbackUsed, data });
   } catch (error) {
     handleGeminiError(res, error, "Predictive Practice");
   }
@@ -1473,19 +1518,16 @@ app.get("/api/admin/storage-stats", async (req, res) => {
   if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
   try {
     const materialsDir = path.resolve(process.cwd(), "data", "uploads");
-    const sharedDir = path.resolve(process.cwd(), "data", "shared_uploads");
     const materials = computeDirStats(materialsDir);
     const studentUploads = { fileCount: 0, totalBytes: 0 };
-    const sharedUploads = computeDirStats(sharedDir);
-    const totalFiles = materials.fileCount + studentUploads.fileCount + sharedUploads.fileCount;
-    const totalBytes = materials.totalBytes + studentUploads.totalBytes + sharedUploads.totalBytes;
+    const totalFiles = materials.fileCount + studentUploads.fileCount;
+    const totalBytes = materials.totalBytes + studentUploads.totalBytes;
 
     res.json({
       success: true,
       storage: {
         materials,
         studentUploads,
-        sharedUploads,
         totalFiles,
         totalBytes,
         totalMB: Number((totalBytes / (1024 * 1024)).toFixed(2)),
@@ -1658,181 +1700,8 @@ app.delete("/api/materials/files/:filename", async (req, res) => {
 
 
 
-const isSafeSegment = (s: string) => /^[a-zA-Z0-9._-]+$/.test(s);
-
-// ==========================================
-// COMMUNITY ATTACHMENTS STORAGE (Chat, Study Groups, Sessions)
-// ==========================================
-const COMMUNITY_UPLOAD_DIR = path.resolve(process.cwd(), "data", "community_uploads");
-fs.mkdirSync(COMMUNITY_UPLOAD_DIR, { recursive: true });
-
-const communityUploadMiddleware = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, COMMUNITY_UPLOAD_DIR),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || "").toLowerCase();
-      const safeExt = ALLOWED_UPLOAD_EXTS.has(ext) ? ext : "";
-      cb(null, `cm_${Date.now()}_${crypto.randomUUID()}${safeExt}`);
-    },
-  }),
-  limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB max
-  fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase();
-    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
-      return cb(new Error("Unsupported attachment format. Allowed: PDF, DOCX, PPTX, TXT, PNG, JPG, JPEG, WEBP, GIF, CSV, XLSX, JSON."));
-    }
-    cb(null, true);
-  },
-});
-
-app.post("/api/community-uploads/upload", (req, res) => {
-  communityUploadMiddleware.single("file")(req, res, (err: any) => {
-    if (err) {
-      return res.status(400).json({ success: false, error: err?.message || "Attachment upload failed." });
-    }
-    const file = (req as any).file as Express.Multer.File | undefined;
-    if (!file) {
-      return res.status(400).json({ success: false, error: "No attachment file received." });
-    }
-    const ext = path.extname(file.filename).toLowerCase();
-    const isImage = ALLOWED_IMAGE_EXTS.has(ext);
-    res.json({
-      success: true,
-      file: {
-        originalName: path.basename(file.originalname || file.filename),
-        storedFileName: file.filename,
-        fileUrl: `/api/community-uploads/files/${encodeURIComponent(file.filename)}`,
-        fileType: isImage ? "image" : "file",
-        mimeType: file.mimetype || MIME_BY_EXT[ext] || "application/octet-stream",
-        size: file.size,
-      },
-    });
-  });
-});
-
-app.get("/api/community-uploads/files/:filename", (req, res) => {
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!isSafeSegment(requested)) {
-    return res.status(400).json({ success: false, error: "Invalid filename." });
-  }
-  const resolved = path.resolve(COMMUNITY_UPLOAD_DIR, requested);
-  if (!resolved.startsWith(COMMUNITY_UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
-    return res.status(404).json({ success: false, error: "Attachment not found." });
-  }
-  const ext = path.extname(resolved).toLowerCase();
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Type", MIME_BY_EXT[ext] || "application/octet-stream");
-  res.setHeader(
-    "Content-Disposition",
-    `${ext === ".pdf" || ALLOWED_IMAGE_EXTS.has(ext) || ext === ".txt" ? "inline" : "attachment"}; filename="${requested}"`
-  );
-  res.sendFile(resolved);
-});
-
-app.delete("/api/community-uploads/files/:filename", async (req, res) => {
-  const auth = await verifySignedInRequest(req.headers.authorization, loadPublicFirebaseConfig());
-  if (!auth.ok) return res.status(401).json({ success: false, error: auth.error || "Authentication required." });
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!isSafeSegment(requested)) {
-    return res.status(400).json({ success: false, error: "Invalid filename." });
-  }
-  const resolved = path.resolve(COMMUNITY_UPLOAD_DIR, requested);
-  if (!resolved.startsWith(COMMUNITY_UPLOAD_DIR + path.sep)) {
-    return res.status(400).json({ success: false, error: "Invalid file path." });
-  }
-  try {
-    if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || "Failed to remove attachment." });
-  }
-});
-
-// Shared community study resources storage (data/shared_uploads)
-const SHARED_UPLOAD_DIR = path.resolve(process.cwd(), "data", "shared_uploads");
-fs.mkdirSync(SHARED_UPLOAD_DIR, { recursive: true });
-
-const sharedResourceStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, SHARED_UPLOAD_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase();
-    const safeExt = ALLOWED_UPLOAD_EXTS.has(ext) ? ext : "";
-    cb(null, `${Date.now()}_${crypto.randomUUID()}${safeExt}`);
-  },
-});
-
-const sharedResourceUploadMiddleware = multer({
-  storage: sharedResourceStorage,
-  limits: { fileSize: 20 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase();
-    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
-      return cb(new Error("Unsupported file format for shared resources."));
-    }
-    cb(null, true);
-  },
-});
-
-app.post("/api/shared-resources/upload", (req, res) => {
-  sharedResourceUploadMiddleware.single("file")(req, res, (err: any) => {
-    if (err) {
-      return res.status(400).json({ success: false, error: err?.message || "Shared resource upload failed." });
-    }
-    const file = (req as any).file as Express.Multer.File | undefined;
-    if (!file) {
-      return res.status(400).json({ success: false, error: "No resource file received." });
-    }
-    const ext = path.extname(file.filename).toLowerCase();
-    res.json({
-      success: true,
-      file: {
-        originalName: path.basename(file.originalname || file.filename),
-        storedFileName: file.filename,
-        fileUrl: `/api/shared-resources/files/${encodeURIComponent(file.filename)}`,
-        mimeType: file.mimetype || MIME_BY_EXT[ext] || "application/octet-stream",
-        size: file.size,
-      },
-    });
-  });
-});
-
-app.get("/api/shared-resources/files/:filename", (req, res) => {
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!requested || !/^[a-zA-Z0-9._-]+$/.test(requested)) {
-    return res.status(400).json({ success: false, error: "Invalid filename." });
-  }
-  const resolved = path.resolve(SHARED_UPLOAD_DIR, requested);
-  if (!resolved.startsWith(SHARED_UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
-    return res.status(404).json({ success: false, error: "Shared resource file not found." });
-  }
-  const ext = path.extname(resolved).toLowerCase();
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Type", MIME_BY_EXT[ext] || "application/octet-stream");
-  res.setHeader(
-    "Content-Disposition",
-    `${ext === ".pdf" || ALLOWED_IMAGE_EXTS.has(ext) || ext === ".txt" ? "inline" : "attachment"}; filename="${requested}"`
-  );
-  res.sendFile(resolved);
-});
-
-app.delete("/api/shared-resources/files/:filename", async (req, res) => {
-  const auth = await verifySignedInRequest(req.headers.authorization, loadPublicFirebaseConfig());
-  if (!auth.ok) return res.status(401).json({ success: false, error: auth.error || "Authentication required." });
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!requested || !/^[a-zA-Z0-9._-]+$/.test(requested)) {
-    return res.status(400).json({ success: false, error: "Invalid filename." });
-  }
-  const resolved = path.resolve(SHARED_UPLOAD_DIR, requested);
-  if (!resolved.startsWith(SHARED_UPLOAD_DIR + path.sep)) {
-    return res.status(400).json({ success: false, error: "Invalid file path." });
-  }
-  try {
-    if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || "Failed to remove shared resource." });
-  }
-});
+// Community attachment and shared resource API routes were retired.
+// Existing disk folders (data/community_uploads, data/shared_uploads) are preserved untouched.
 
 // ==========================================
 // SERVER-SIDE CBT RANDOMISATION, SESSION & GRADING APIs

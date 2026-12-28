@@ -165,7 +165,7 @@ export const AiTutor: React.FC<AiTutorProps> = ({ initialPrompt = "" }) => {
 
   const handleDeleteConv = async (id: string) => {
     try {
-      if (firebaseUser) await deleteTutorConversation(id);
+      if (firebaseUser) await deleteTutorConversation(id, firebaseUser.uid);
       setConversations((prev) => prev.filter((c) => c.id !== id));
       if (activeId === id) startNewChat();
     } catch (err: any) {

@@ -154,7 +154,7 @@ export const MediqExplore: React.FC<MediqExploreProps> = ({
     const nextSaved = !result.saved;
     setResult({ ...result, saved: nextSaved });
     if (firebaseUser && result.id) {
-      await toggleSearchSaved(result.id, nextSaved);
+      await toggleSearchSaved(result.id, nextSaved, firebaseUser.uid);
       setHistory((prev) =>
         prev.map((h) => (h.id === result.id ? { ...h, saved: nextSaved } : h))
       );
