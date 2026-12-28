@@ -110,3 +110,97 @@ export async function syncOfflineAttempts(): Promise<{ syncedCount: number }> {
   }
   return { syncedCount };
 }
+
+// Cryptographic Fisher-Yates shuffle for offline mode fallback
+export function cryptoShuffleLocal<T>(items: T[]): T[] {
+  const arr = [...items];
+  const hasCrypto = typeof window !== "undefined" && window.crypto && typeof window.crypto.getRandomValues === "function";
+  for (let i = arr.length - 1; i > 0; i--) {
+    let j: number;
+    if (hasCrypto) {
+      const rand = new Uint32Array(1);
+      window.crypto.getRandomValues(rand);
+      j = rand[0] % (i + 1);
+    } else {
+      j = Math.floor(Math.random() * (i + 1));
+    }
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+const RECENT_QIDS_PREFIX = "mediq_recent_qids_v1_";
+const ACTIVE_SESSION_PREFIX = "mediq_active_exam_v1_";
+
+export function getRecentQuestionIds(userId: string, scopeKey: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${RECENT_QIDS_PREFIX}${userId || "guest"}_${scopeKey}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentQuestionIds(
+  userId: string,
+  scopeKey: string,
+  newIds: string[],
+  maxHistory = 300
+): void {
+  try {
+    const existing = getRecentQuestionIds(userId, scopeKey);
+    const merged = Array.from(new Set([...newIds, ...existing])).slice(0, maxHistory);
+    localStorage.setItem(`${RECENT_QIDS_PREFIX}${userId || "guest"}_${scopeKey}`, JSON.stringify(merged));
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function clearRecentQuestionIds(userId: string, scopeKey: string): void {
+  try {
+    localStorage.removeItem(`${RECENT_QIDS_PREFIX}${userId || "guest"}_${scopeKey}`);
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function saveLocalActiveSession(
+  scope: "cbt" | "past_questions",
+  userId: string,
+  payload: Record<string, any>
+): void {
+  try {
+    localStorage.setItem(
+      `${ACTIVE_SESSION_PREFIX}${scope}_${userId || "guest"}`,
+      JSON.stringify({ ...payload, savedAt: new Date().toISOString() })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function loadLocalActiveSession(
+  scope: "cbt" | "past_questions",
+  userId: string
+): Record<string, any> | null {
+  try {
+    const raw = localStorage.getItem(`${ACTIVE_SESSION_PREFIX}${scope}_${userId || "guest"}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearLocalActiveSession(scope: "cbt" | "past_questions", userId: string): void {
+  try {
+    localStorage.removeItem(`${ACTIVE_SESSION_PREFIX}${scope}_${userId || "guest"}`);
+  } catch {
+    // Non-fatal
+  }
+}
+

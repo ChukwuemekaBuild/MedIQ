@@ -37,6 +37,7 @@ interface CourseLibraryProps {
   onRemoveBookmark?: (bookmarkId: string) => void;
   onToggleMaterialBookmark?: (mat: LearningMaterial) => void;
   onOpenAuth?: () => void;
+  onNavigate?: (tab: string) => void;
 }
 
 function formatFileSize(bytes?: number) {
@@ -60,6 +61,7 @@ export const CourseLibrary: React.FC<CourseLibraryProps> = ({
   onRemoveBookmark,
   onToggleMaterialBookmark,
   onOpenAuth,
+  onNavigate,
 }) => {
   const [search, setSearch] = useState("");
   const [levelFilter, setLevelFilter] = useState("All");
@@ -124,9 +126,11 @@ export const CourseLibrary: React.FC<CourseLibraryProps> = ({
   const statsForCourse = (course: AcademicCourse) => {
     const qCount = questions.filter(
       (q) =>
-        q.courseId === course.id ||
-        (q.courseCode && q.courseCode.toUpperCase() === course.code.toUpperCase()) ||
-        q.subject.toLowerCase() === course.title.toLowerCase()
+        q.reviewStatus !== "archived" &&
+        q.dedupStatus !== "archived_duplicate" &&
+        (q.courseId === course.id ||
+          (q.courseCode && q.courseCode.toUpperCase() === course.code.toUpperCase()) ||
+          q.subject.toLowerCase() === course.title.toLowerCase())
     ).length;
 
     const mList = materials.filter(
@@ -385,13 +389,13 @@ export const CourseLibrary: React.FC<CourseLibraryProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
           <div className="space-y-1">
             <p className="text-xs font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400 flex items-center gap-1.5">
-              <GraduationCap className="w-4 h-4" /> General Academic Catalogue
+              <GraduationCap className="w-4 h-4" /> Academic Question Banks &amp; Library
             </p>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-              Course Library
+              Course Question Banks
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Browse active courses by course code, access uploaded learning materials, or practise the independent Use of English bank.
+              Browse active courses by code, practise independent Use of English topics, or access curated digital study materials.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
@@ -439,11 +443,32 @@ export const CourseLibrary: React.FC<CourseLibraryProps> = ({
           </div>
         </div>
 
+        {onNavigate && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
+            {[
+              { id: "past-questions", label: "Past Questions" },
+              { id: "flashcards", label: "Smart Flashcards" },
+              { id: "analytics", label: "Performance Analytics" },
+              { id: "study-planner", label: "Study Planner" },
+              { id: "ai-tutor", label: "AI Tutor" },
+            ].map((tool) => (
+              <button
+                key={tool.id}
+                type="button"
+                onClick={() => onNavigate(tool.id)}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500 text-slate-700 dark:text-slate-200 font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                {tool.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Official Digital Library Tab */}
         {activeTab === "library" && (
           <div className="space-y-4">
             <div className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 px-4 py-3 text-xs text-teal-900 dark:text-teal-200">
-              <strong>Official Digital Library:</strong> Permanent study materials, lecture notes, slides, and references curated by administrators. For personal temporary uploads, use <strong>My Uploads</strong>.
+              <strong>Official Digital Library:</strong> Curated course outlines, lecture notes, slides, and reference guides published by academic administrators.
             </div>
             <div className="flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">

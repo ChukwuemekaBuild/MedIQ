@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { X, Search, Brain, Heart, ArrowRight, Compass, BookOpen } from "lucide-react";
+import { X, Search, Brain, ArrowRight, Compass, BookOpen, Layers } from "lucide-react";
 import { MOCK_SUBJECTS, MOCK_QUESTIONS } from "../data/mockData";
 import { AcademicCourse, Question } from "../types";
 
@@ -7,7 +7,6 @@ interface SearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectTopic: (subject: string, topic: string) => void;
-  onOpenMlTools: () => void;
   onOpenAiAssistant: () => void;
   onNavigate?: (tab: string) => void;
   courses?: AcademicCourse[];
@@ -15,26 +14,21 @@ interface SearchModalProps {
 }
 
 const FEATURE_SHORTCUTS = [
-  { tab: "community", label: "Student Community", desc: "Sessions, discussions & peer chat" },
-  { tab: "study-groups", label: "Study Groups", desc: "Course-based collaborative groups" },
-  { tab: "course-library", label: "Course Library", desc: "Academic courses & materials" },
-  { tab: "quiz-engine", label: "CBT Quiz Engine", desc: "Timed exams & practice tests" },
-  { tab: "flashcards", label: "Smart Flashcards", desc: "Spaced-repetition active recall" },
-  { tab: "study-planner", label: "Study Planner", desc: "Weekly revision schedules" },
-  { tab: "anatomy", label: "Anatomy Explorer", desc: "Interactive 2D organ atlas" },
-  { tab: "virtual-lab", label: "Virtual Laboratory", desc: "Microscopy & enzyme kinetics" },
-  { tab: "image-learning", label: "Medical Image Learning", desc: "Histology slides & AI analysis" },
-  { tab: "textbooks", label: "Textbook Hub", desc: "Uploaded texts & citations" },
-  { tab: "notes-resources", label: "Notes & Resources", desc: "Personal study notes library" },
-  { tab: "my-uploads", label: "My Uploads", desc: "Manage uploaded study files" },
+  { tab: "quiz-engine", label: "CBT Examination Centre", desc: "Timed CBT simulations & PDF reports" },
+  { tab: "past-questions", label: "Past Questions", desc: "Previous papers by pathway, course & year" },
+  { tab: "course-library", label: "Course Question Banks", desc: "Courses by code, banks & Digital Library" },
   { tab: "challenges", label: "Challenge Arena", desc: "Timed sprints & leaderboard" },
+  { tab: "flashcards", label: "Smart Flashcards", desc: "Spaced-repetition active recall" },
+  { tab: "analytics", label: "Performance Analytics", desc: "Exam scores, trends & weak topics" },
+  { tab: "study-planner", label: "Study Planner", desc: "Weekly timetables, goals & streaks" },
+  { tab: "ai-tutor", label: "AI Tutor", desc: "Step-by-step help & voice mode" },
+  { tab: "community", label: "Community", desc: "Discussions, chats, groups & peer tutoring" },
 ];
 
 export const SearchModal: React.FC<SearchModalProps> = ({
   isOpen,
   onClose,
   onSelectTopic,
-  onOpenMlTools,
   onOpenAiAssistant,
   onNavigate,
   courses = [],
@@ -117,7 +111,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search courses, topics, MCQs, features, or AI tools..."
+              placeholder="Search courses, topics, MCQs, or features..."
               className="w-full bg-transparent text-sm font-semibold focus:outline-hidden"
             />
           </div>
@@ -132,21 +126,23 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
         {/* Quick Shortcut Buttons */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            onClick={() => {
-              onOpenMlTools();
-              onClose();
-            }}
-            className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 font-semibold flex items-center gap-1.5"
-          >
-            <Heart className="w-3.5 h-3.5 fill-rose-500" /> Heart Disease ML
-          </button>
+          {onNavigate && (
+            <button
+              onClick={() => {
+                onNavigate("flashcards");
+                onClose();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-semibold flex items-center gap-1.5"
+            >
+              <Layers className="w-3.5 h-3.5" /> Flashcards
+            </button>
+          )}
           <button
             onClick={() => {
               onOpenAiAssistant();
               onClose();
             }}
-            className="px-3 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-semibold flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1.5"
           >
             <Brain className="w-3.5 h-3.5" /> AI Tutor
           </button>

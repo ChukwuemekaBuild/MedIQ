@@ -425,20 +425,20 @@ export const MOCK_QUESTIONS: Question[] = [
 ];
 
 export const INITIAL_USER_PROFILE: UserProfile = {
-  id: "user-demo-123",
-  fullName: "Chukwuemeka Victor",
-  email: "chukwuemekavictor726@gmail.com",
+  id: "user-guest",
+  fullName: "Student Candidate",
+  email: "",
   userType: "University Student",
-  institution: "Medical Laboratory Science Academy",
-  levelOrYear: "400 Level / Final Year",
+  institution: "MedIQ Academic Network",
+  levelOrYear: "Undergraduate",
   createdAt: "2026-01-15",
-  isEmailVerified: true,
-  learningStreakDays: 7,
-  questionsAnswered: 142,
-  quizAttemptsCount: 12,
-  averageScorePercentage: 84,
-  strongestSubject: "Biochemistry",
-  weakestSubject: "Enzyme Kinetics & Inhibitors",
+  isEmailVerified: false,
+  learningStreakDays: 0,
+  questionsAnswered: 0,
+  quizAttemptsCount: 0,
+  averageScorePercentage: 0,
+  strongestSubject: "",
+  weakestSubject: "",
 };
 
 export const MOCK_QUIZ_ATTEMPTS: QuizAttempt[] = [

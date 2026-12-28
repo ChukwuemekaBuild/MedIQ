@@ -17,6 +17,13 @@ import {
   getOfflineQuestions,
   saveOfflineAttempt,
   isOnline,
+  cryptoShuffleLocal,
+  getRecentQuestionIds,
+  recordRecentQuestionIds,
+  clearRecentQuestionIds,
+  saveLocalActiveSession,
+  loadLocalActiveSession,
+  clearLocalActiveSession,
 } from "../utils/offlineStorage";
 import {
   saveActiveExamSession,
@@ -26,6 +33,11 @@ import {
   logAiUsage,
 } from "../services/firestoreService";
 import { generateQuestionBatch } from "../services/questionGeneratorService";
+import {
+  analyzeImportBatch,
+  DedupQuestionInput,
+  selectDiverseQuestionsForSession,
+} from "../../shared/semanticDedup";
 import {
   BookOpen,
   Bookmark,
@@ -50,7 +62,23 @@ import {
   Loader2,
 } from "lucide-react";
 
-type SessionQuestion = Question & { passage?: string };
+type CheckedFeedback = {
+  isCorrect: boolean;
+  correctOption: string;
+  originalCorrectAnswer?: string;
+  explanation?: string;
+  source?: Question["source"];
+};
+
+type SessionQuestion = Question & {
+  passage?: string;
+  optionOrder?: string[];
+  optionsShuffled?: boolean;
+  originalCorrectAnswer?: string;
+};
+
+const POSITIONAL_OPTION_REGEX =
+  /\b(all of the above|none of the above|all the above|none of these|all of these|both [a-d] and [a-d]|neither [a-d] nor [a-d]|only [a-d] and [a-d]|[a-d] and [a-d] only|above options?|above statements?|options? [a-d](?:\s*(?:and|or|,)\s*[a-d])+)\b/i;
 
 function isSafeImageSrc(url?: string): boolean {
   if (!url) return false;
@@ -66,16 +94,21 @@ function shuffleOptionsForQuestion(q: SessionQuestion): SessionQuestion {
   const letters = ["A", "B", "C", "D"] as const;
   const origAns = String(q.correct_answer || "").trim().toUpperCase();
   if (!letters.includes(origAns as any)) return q;
-  const entries = [
+  const opts = [q.option_a, q.option_b, q.option_c, q.option_d];
+  if (opts.some((o) => !String(o || "").trim() || POSITIONAL_OPTION_REGEX.test(String(o || "")))) {
+    return {
+      ...q,
+      optionOrder: ["A", "B", "C", "D"],
+      optionsShuffled: false,
+      originalCorrectAnswer: origAns,
+    };
+  }
+  const entries = cryptoShuffleLocal([
     { orig: "A", text: q.option_a },
     { orig: "B", text: q.option_b },
     { orig: "C", text: q.option_c },
     { orig: "D", text: q.option_d },
-  ];
-  for (let i = entries.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [entries[i], entries[j]] = [entries[j], entries[i]];
-  }
+  ]);
   const newAnsIdx = entries.findIndex((e) => e.orig === origAns);
   return {
     ...q,
@@ -83,6 +116,9 @@ function shuffleOptionsForQuestion(q: SessionQuestion): SessionQuestion {
     option_b: entries[1].text,
     option_c: entries[2].text,
     option_d: entries[3].text,
+    optionOrder: entries.map((e) => e.orig),
+    optionsShuffled: true,
+    originalCorrectAnswer: origAns,
     correct_answer: newAnsIdx >= 0 ? letters[newAnsIdx] : origAns,
   };
 }
@@ -112,6 +148,9 @@ function englishToSessionQuestion(eq: EnglishQuestion): SessionQuestion {
     academicLevel: eq.academicLevel,
     examCategory: eq.examCategory,
     diagramUrl: eq.diagramUrl,
+    dedupClusterId: eq.dedupClusterId,
+    dedupStatus: eq.dedupStatus,
+    duplicateOfId: eq.duplicateOfId,
     createdBy: eq.createdBy,
     createdAt: eq.createdAt,
   };
@@ -126,11 +165,13 @@ interface QuizEngineProps {
   bankQuestions?: Question[];
   courses?: AcademicCourse[];
   englishQuestions?: EnglishQuestion[];
+  recentAttempts?: QuizAttempt[];
   bookmarks?: QuestionBookmark[];
   onToggleBookmark?: (q: Question, bankScope: "course" | "english") => void;
   negativeMarkingPenalty?: number;
   passingScorePercent?: number;
   defaultQuestionCount?: number;
+  defaultDurationMinutes?: number;
   examInstructions?: string;
   explanationTiming?: "immediate" | "after_submit" | "hidden";
   showAnswersAfterSubmit?: boolean;
@@ -139,6 +180,7 @@ interface QuizEngineProps {
   onQuestionsUpdated?: () => void;
   onQuizComplete: (attempt: QuizAttempt) => void;
   onReturnToDashboard: () => void;
+  onOpenPastQuestions?: () => void;
 }
 
 export const QuizEngine: React.FC<QuizEngineProps> = ({
@@ -150,19 +192,22 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   bankQuestions = [],
   courses = [],
   englishQuestions = [],
+  recentAttempts = [],
   bookmarks = [],
   onToggleBookmark,
   negativeMarkingPenalty = 0,
   passingScorePercent = 50,
   defaultQuestionCount = 10,
+  defaultDurationMinutes = 30,
   examInstructions = "",
   explanationTiming = "after_submit",
   showAnswersAfterSubmit = true,
-  randomizeOrder = false,
-  randomizeOptions = false,
+  randomizeOrder = true,
+  randomizeOptions = true,
   onQuestionsUpdated,
   onQuizComplete,
   onReturnToDashboard,
+  onOpenPastQuestions,
 }) => {
   // Step State: "setup" | "quiz" | "result"
   const [stage, setStage] = useState<"setup" | "quiz" | "result">("setup");
@@ -182,9 +227,17 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   const [quizMode, setQuizMode] = useState<"Practice" | "Timed CBT">("Timed CBT");
 
   // Active Quiz State
+  const [sessionId, setSessionId] = useState<string>("");
+  const [sessionToken, setSessionToken] = useState<string>("");
+  const [sessionDurationSeconds, setSessionDurationSeconds] = useState<number>(
+    Math.max(1, defaultDurationMinutes || 30) * 60
+  );
+  const [bankNotice, setBankNotice] = useState<string>("");
+  const [isStartingQuiz, setIsStartingQuiz] = useState<boolean>(false);
   const [quizQuestions, setQuizQuestions] = useState<SessionQuestion[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, "A" | "B" | "C" | "D">>({});
+  const [checkedFeedback, setCheckedFeedback] = useState<Record<string, CheckedFeedback>>({});
   const [flaggedQuestions, setFlaggedQuestions] = useState<Record<string, boolean>>({});
   const [showExplanation, setShowExplanation] = useState<Record<string, boolean>>({});
   const [startTime, setStartTime] = useState<number>(0);
@@ -193,6 +246,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [isGeneratingCourseQs, setIsGeneratingCourseQs] = useState<boolean>(false);
+  const autoSubmittedRef = React.useRef<boolean>(false);
 
   // Download & Offline State
   const [isDownloaded, setIsDownloaded] = useState<boolean>(false);
@@ -275,7 +329,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
   const combinedQuestions = useMemo<SessionQuestion[]>(() => {
     const map = new Map<string, SessionQuestion>();
-    for (const q of bankQuestions) map.set(q.id, q);
+    for (const q of bankQuestions) {
+      if (q.reviewStatus === "archived" || q.dedupStatus === "archived_duplicate") continue;
+      map.set(q.id, q);
+    }
     for (const mq of MOCK_QUESTIONS) {
       if (!map.has(mq.id)) map.set(mq.id, mq);
     }
@@ -283,34 +340,118 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   }, [bankQuestions]);
 
   const englishPool = useMemo<SessionQuestion[]>(
-    () => englishQuestions.map(englishToSessionQuestion),
+    () =>
+      englishQuestions
+        .filter((q) => q.reviewStatus !== "archived" && q.dedupStatus !== "archived_duplicate")
+        .map(englishToSessionQuestion),
     [englishQuestions]
   );
 
-  // Resume refresh-interrupted CBT session when signed in
+  // Persist active session state across refresh/navigation (for both signed-in and guest users)
+  const persistActiveCbtSnapshot = (overrides?: Partial<{
+    questions: SessionQuestion[];
+    selectedAnswers: Record<string, "A" | "B" | "C" | "D">;
+    flaggedQuestions: Record<string, boolean>;
+    checkedFeedback: Record<string, CheckedFeedback>;
+    currentIndex: number;
+    elapsedSeconds: number;
+    durationSeconds: number;
+    sessionId: string;
+    sessionToken: string;
+    mode: "Practice" | "Timed CBT";
+    subject: string;
+    topic: string;
+    bankScope: "course" | "english";
+    bankNotice: string;
+  }>) => {
+    const qs = overrides?.questions || quizQuestions;
+    if (qs.length === 0) return;
+    const dur = overrides?.durationSeconds ?? sessionDurationSeconds;
+    const elapsed = overrides?.elapsedSeconds ?? elapsedSeconds;
+    const payload = {
+      sessionId: overrides?.sessionId ?? sessionId,
+      sessionToken: overrides?.sessionToken ?? sessionToken,
+      bankScope: overrides?.bankScope ?? bankScope,
+      subject: overrides?.subject ?? resolvedSubjectValue,
+      topic: overrides?.topic ?? selectedTopic,
+      difficulty: selectedDifficulty,
+      mode: overrides?.mode ?? quizMode,
+      durationSeconds: dur,
+      remainingSeconds: Math.max(0, dur - elapsed),
+      elapsedSeconds: elapsed,
+      currentIndex: overrides?.currentIndex ?? currentIndex,
+      questionIds: qs.map((q) => q.id),
+      questions: qs,
+      selectedAnswers: overrides?.selectedAnswers ?? selectedAnswers,
+      flaggedQuestions: overrides?.flaggedQuestions ?? flaggedQuestions,
+      checkedFeedback: overrides?.checkedFeedback ?? checkedFeedback,
+      bankNotice: overrides?.bankNotice ?? bankNotice,
+    };
+    saveLocalActiveSession("cbt", userId, payload);
+    if (userId && userId !== "guest" && isOnline()) {
+      saveActiveExamSession(userId, payload);
+    }
+  };
+
+  // Resume refresh-interrupted CBT session identically (never reshuffle on refresh)
   useEffect(() => {
-    if (!userId || userId === "guest" || stage !== "setup") return;
+    if (stage !== "setup") return;
     let active = true;
-    const allLookup = [...combinedQuestions, ...englishPool];
-    loadActiveExamSession(userId).then((snap) => {
-      if (!active || !snap || !Array.isArray(snap.questionIds) || snap.questionIds.length === 0) return;
-      const restored = (snap.questionIds as string[])
-        .map((id) => allLookup.find((q) => q.id === id))
-        .filter((x): x is SessionQuestion => Boolean(x));
-      if (restored.length > 0) {
-        setQuizQuestions(restored);
-        if (snap.subject === "Use of English") setBankScope("english");
-        setSelectedSubject(snap.subject || initialSubject);
-        setSelectedTopic(snap.topic || "All");
-        setQuizMode(snap.mode === "Practice" ? "Practice" : "Timed CBT");
-        setSelectedAnswers(snap.selectedAnswers || {});
-        setFlaggedQuestions(snap.flaggedQuestions || {});
-        setCurrentIndex(Number(snap.currentIndex) || 0);
-        setStartTime(Date.now() - (Number(snap.elapsedSeconds) || 0) * 1000);
-        setElapsedSeconds(Number(snap.elapsedSeconds) || 0);
-        setStage("quiz");
+
+    const restoreFromSnapshot = (snap: Record<string, any> | null) => {
+      if (!active || !snap) return false;
+      const allLookup = [...combinedQuestions, ...englishPool];
+      let restored: SessionQuestion[] = [];
+      if (Array.isArray(snap.questions) && snap.questions.length > 0) {
+        restored = snap.questions;
+      } else if (Array.isArray(snap.questionIds) && snap.questionIds.length > 0) {
+        restored = (snap.questionIds as string[])
+          .map((id) => allLookup.find((q) => q.id === id))
+          .filter((x): x is SessionQuestion => Boolean(x));
       }
-    });
+      if (restored.length === 0) return false;
+
+      if (snap.bankScope === "english" || snap.subject === "Use of English") {
+        setBankScope("english");
+      } else {
+        setBankScope("course");
+      }
+      if (snap.subject) setSelectedSubject(snap.subject);
+      setSelectedTopic(snap.topic || "All");
+      if (snap.difficulty) setSelectedDifficulty(snap.difficulty);
+      setQuizMode(snap.mode === "Practice" ? "Practice" : "Timed CBT");
+      setSessionId(snap.sessionId || "");
+      setSessionToken(snap.sessionToken || "");
+      setSessionDurationSeconds(
+        Number(snap.durationSeconds) || Math.max(1, defaultDurationMinutes || 30) * 60
+      );
+      setBankNotice(snap.bankNotice || "");
+      setQuizQuestions(restored);
+      setSelectedAnswers(snap.selectedAnswers || {});
+      setCheckedFeedback(snap.checkedFeedback || {});
+      setFlaggedQuestions(snap.flaggedQuestions || {});
+      setCurrentIndex(Math.min(Number(snap.currentIndex) || 0, restored.length - 1));
+      const elapsed = Number(snap.elapsedSeconds) || 0;
+      setStartTime(Date.now() - elapsed * 1000);
+      setElapsedSeconds(elapsed);
+      autoSubmittedRef.current = false;
+      setStage("quiz");
+      return true;
+    };
+
+    const localSnap = loadLocalActiveSession("cbt", userId);
+    if (restoreFromSnapshot(localSnap)) {
+      return () => {
+        active = false;
+      };
+    }
+
+    if (userId && userId !== "guest") {
+      loadActiveExamSession(userId).then((snap) => {
+        restoreFromSnapshot(snap);
+      });
+    }
+
     return () => {
       active = false;
     };
@@ -335,12 +476,6 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     );
   };
 
-  const coursePriorityRank = (q: SessionQuestion) => {
-    if (q.sourceClassification === "VERIFIED") return 0;
-    if (q.sourceClassification === "TEXTBOOK-BASED") return 1;
-    return 2;
-  };
-
   const selectedCourseObj = useMemo(
     () =>
       activeCourses.find(
@@ -351,10 +486,31 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     [activeCourses, currentSubjectOption]
   );
 
-  const availablePoolCount = useMemo(() => {
-    if (bankScope === "english") return englishPool.length;
-    return combinedQuestions.filter(matchesSelectedCourse).length;
-  }, [bankScope, englishPool, combinedQuestions, currentSubjectOption, resolvedSubjectValue]);
+  // Strict available pool count matching all selected CBT filters
+  const filteredPoolForSetup = useMemo(() => {
+    const base = bankScope === "english" ? englishPool : combinedQuestions;
+    const seenIds = new Set<string>();
+    const out: SessionQuestion[] = [];
+    for (const q of base) {
+      if (seenIds.has(q.id)) continue;
+      if (bankScope === "course" && !matchesSelectedCourse(q)) continue;
+      if (selectedTopic !== "All" && q.topic !== selectedTopic) continue;
+      if (selectedDifficulty !== "All" && q.difficulty !== selectedDifficulty) continue;
+      seenIds.add(q.id);
+      out.push(q);
+    }
+    return out;
+  }, [
+    bankScope,
+    englishPool,
+    combinedQuestions,
+    currentSubjectOption,
+    resolvedSubjectValue,
+    selectedTopic,
+    selectedDifficulty,
+  ]);
+
+  const availablePoolCount = filteredPoolForSetup.length;
 
   // Handle Download for Offline Use
   const handleDownloadQuiz = () => {
@@ -374,91 +530,186 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     setTimeout(() => setDownloadSuccessMsg(""), 3000);
   };
 
-  // Start Quiz Action
-  const handleStartQuiz = () => {
+  // Start Quiz Action (Server CSPRNG selection + option shuffling with offline crypto fallback)
+  const handleStartQuiz = async () => {
+    if (isStartingQuiz) return;
     setOfflineErrorMsg("");
+    setBankNotice("");
+    setIsStartingQuiz(true);
+    autoSubmittedRef.current = false;
 
     const online = isOnline();
-    let questionsPool: SessionQuestion[] = [];
+    const scopeKey = `cbt_${bankScope}_${currentSubjectOption?.courseCode || resolvedSubjectValue}_${selectedTopic}_${selectedDifficulty}`;
+    const recentIds = getRecentQuestionIds(userId, scopeKey);
 
-    if (!online) {
-      const offlineCached = getOfflineQuestions(resolvedSubjectValue, selectedTopic);
-      if (!offlineCached) {
+    try {
+      if (!online) {
+        const offlineCached = getOfflineQuestions(resolvedSubjectValue, selectedTopic);
+        if (!offlineCached || offlineCached.length === 0) {
+          setOfflineErrorMsg(
+            "This quiz is not available offline. Connect to the internet and download it first."
+          );
+          return;
+        }
+        const uniqueMap = new Map<string, SessionQuestion>();
+        for (const q of offlineCached) {
+          if (q.reviewStatus === "archived" || q.dedupStatus === "archived_duplicate") continue;
+          if (selectedTopic !== "All" && q.topic !== selectedTopic) continue;
+          if (selectedDifficulty !== "All" && q.difficulty !== selectedDifficulty) continue;
+          if (!uniqueMap.has(q.id)) uniqueMap.set(q.id, q);
+        }
+        const uniquePool = Array.from(uniqueMap.values());
+        if (uniquePool.length === 0) {
+          setOfflineErrorMsg("No offline cached questions match the selected topic and difficulty filters.");
+          return;
+        }
+        const recentSet = new Set(recentIds);
+        const unseen = cryptoShuffleLocal(uniquePool.filter((q) => !recentSet.has(q.id)));
+        const seen = cryptoShuffleLocal(uniquePool.filter((q) => recentSet.has(q.id)));
+        const diversePool = selectDiverseQuestionsForSession([...unseen, ...seen]);
+        const takeCount = Math.min(questionCount, diversePool.length);
+        const combined = cryptoShuffleLocal(diversePool.slice(0, takeCount));
+        const prepared = combined.map((q) =>
+          randomizeOptions ? shuffleOptionsForQuestion(q) : q
+        );
+
+        const notice =
+          diversePool.length < questionCount
+            ? `Selected ${prepared.length} unique questions (all ${diversePool.length} matching unique-concept questions available offline out of ${questionCount} requested).`
+            : "";
+        const durationSecs = Math.max(1, defaultDurationMinutes || 30) * 60;
+
+        if (diversePool.filter((q) => !recentSet.has(q.id)).length < takeCount) {
+          clearRecentQuestionIds(userId, scopeKey);
+        }
+        recordRecentQuestionIds(userId, scopeKey, prepared.map((q) => q.id));
+
+        setSessionId("");
+        setSessionToken("");
+        setSessionDurationSeconds(durationSecs);
+        setBankNotice(notice);
+        setQuizQuestions(prepared);
+        setCurrentIndex(0);
+        setSelectedAnswers({});
+        setCheckedFeedback({});
+        setFlaggedQuestions({});
+        setShowExplanation({});
+        setStartTime(Date.now());
+        setElapsedSeconds(0);
+        setIsPaused(false);
+        setShowSubmitModal(false);
+        setStage("quiz");
+
+        persistActiveCbtSnapshot({
+          sessionId: "",
+          sessionToken: "",
+          questions: prepared,
+          selectedAnswers: {},
+          flaggedQuestions: {},
+          checkedFeedback: {},
+          currentIndex: 0,
+          elapsedSeconds: 0,
+          durationSeconds: durationSecs,
+          bankNotice: notice,
+        });
+        return;
+      }
+
+      if (filteredPoolForSetup.length === 0) {
         setOfflineErrorMsg(
-          "This quiz is not available offline. Connect to the internet and download it first."
+          bankScope === "english"
+            ? "No published Use of English questions match your selected topic and difficulty filters."
+            : `No approved questions match your selected filters for ${currentSubjectOption?.courseCode || resolvedSubjectValue}. Use Generate & Save below or adjust your topic/difficulty filter.`
         );
         return;
       }
-      questionsPool = offlineCached;
-    } else if (bankScope === "english") {
-      questionsPool = englishPool.filter((q) => {
-        if (selectedTopic !== "All" && q.topic !== selectedTopic) return false;
-        if (selectedDifficulty !== "All" && q.difficulty !== selectedDifficulty) return false;
-        return true;
+
+      const resp = await fetch("/api/cbt/sessions/start", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-mediq-user": userId || "guest",
+        },
+        body: JSON.stringify({
+          userId: userId || "guest",
+          sessionType: "cbt",
+          mode: quizMode,
+          requestedCount: questionCount,
+          durationMinutes: Math.max(1, defaultDurationMinutes || 30),
+          shuffleOptions: randomizeOptions,
+          filters: {
+            bankScope,
+            pathway: selectedCategory,
+            subject: bankScope === "english" ? "Use of English" : resolvedSubjectValue,
+            courseCode: bankScope === "english" ? undefined : currentSubjectOption?.courseCode,
+            topic: selectedTopic,
+            difficulty: selectedDifficulty,
+          },
+          recentQuestionIds: recentIds,
+          candidateQuestions: filteredPoolForSetup,
+        }),
       });
-      if (questionsPool.length === 0) {
-        questionsPool = englishPool;
+
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || "Unable to initialise randomised CBT session.");
       }
-      if (questionsPool.length === 0) {
+      if (data.empty || !data.session || !Array.isArray(data.session.questions) || data.session.questions.length === 0) {
         setOfflineErrorMsg(
-          "No published Use of English questions are available yet. Ask an administrator to upload English questions in the independent English Question Bank."
+          `No valid questions matched ${currentSubjectOption?.courseCode || resolvedSubjectValue} (${selectedTopic} · ${selectedDifficulty}).`
         );
         return;
       }
-    } else {
-      questionsPool = combinedQuestions.filter((q) => {
-        if (!matchesSelectedCourse(q)) return false;
-        if (selectedTopic !== "All" && q.topic !== selectedTopic) return false;
-        if (selectedDifficulty !== "All" && q.difficulty !== selectedDifficulty) return false;
-        return true;
-      });
 
-      if (questionsPool.length === 0) {
-        questionsPool = combinedQuestions.filter(matchesSelectedCourse);
+      const s = data.session;
+      const prepared: SessionQuestion[] = s.questions.map((sq: any) => ({
+        ...sq,
+        correct_answer: "",
+        explanation: "",
+      }));
+
+      if (s.unseenPoolExhausted) {
+        clearRecentQuestionIds(userId, scopeKey);
       }
-      if (questionsPool.length === 0) {
-        setOfflineErrorMsg(
-          `No approved questions are currently available for ${currentSubjectOption?.courseCode || resolvedSubjectValue}. Use the button below to generate and save course-specific questions, or ask an admin to upload questions for this course.`
-        );
-        return;
-      }
-    }
+      recordRecentQuestionIds(userId, scopeKey, prepared.map((q) => q.id));
 
-    // Prioritize admin-verified uploaded questions before textbook-based and AI-generated items
-    const ordered = randomizeOrder
-      ? [...questionsPool].sort((a, b) => {
-          const rankDiff = coursePriorityRank(a) - coursePriorityRank(b);
-          return rankDiff !== 0 ? rankDiff : Math.random() - 0.5;
-        })
-      : [...questionsPool].sort((a, b) => coursePriorityRank(a) - coursePriorityRank(b));
+      const notice = s.insufficientBank
+        ? `Selected ${s.selectedCount} unique questions (all ${s.totalPoolCount} available matching your filters out of ${s.requestedCount} requested). No duplicate questions were included.`
+        : "";
+      const durationSecs = Number(s.durationSeconds) || Math.max(1, defaultDurationMinutes || 30) * 60;
 
-    const prepared = ordered
-      .slice(0, questionCount)
-      .map((q) => (randomizeOptions ? shuffleOptionsForQuestion(q) : q));
+      setSessionId(s.sessionId);
+      setSessionToken(s.sessionToken);
+      setSessionDurationSeconds(durationSecs);
+      setBankNotice(notice);
+      setQuizQuestions(prepared);
+      setCurrentIndex(0);
+      setSelectedAnswers({});
+      setCheckedFeedback({});
+      setFlaggedQuestions({});
+      setShowExplanation({});
+      setStartTime(Date.now());
+      setElapsedSeconds(0);
+      setIsPaused(false);
+      setShowSubmitModal(false);
+      setStage("quiz");
 
-    setQuizQuestions(prepared);
-    setCurrentIndex(0);
-    setSelectedAnswers({});
-    setFlaggedQuestions({});
-    setShowExplanation({});
-    setStartTime(Date.now());
-    setElapsedSeconds(0);
-    setIsPaused(false);
-    setShowSubmitModal(false);
-    setStage("quiz");
-
-    if (userId && userId !== "guest" && online) {
-      saveActiveExamSession(userId, {
-        subject: resolvedSubjectValue,
-        topic: selectedTopic,
-        mode: quizMode,
-        questionIds: prepared.map((q) => q.id),
+      persistActiveCbtSnapshot({
+        sessionId: s.sessionId,
+        sessionToken: s.sessionToken,
+        questions: prepared,
         selectedAnswers: {},
         flaggedQuestions: {},
+        checkedFeedback: {},
         currentIndex: 0,
         elapsedSeconds: 0,
-        remainingSeconds: Math.max(0, prepared.length * 60),
+        durationSeconds: durationSecs,
+        bankNotice: notice,
       });
+    } catch (err: any) {
+      setOfflineErrorMsg(err?.message || "Failed to start CBT assessment.");
+    } finally {
+      setIsStartingQuiz(false);
     }
   };
 
@@ -507,25 +758,107 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         reviewStatus: isUserAdmin ? "approved" : "pending",
       }));
 
-      // Save the full reusable batch (12-15) to Firestore so subsequent students reuse it
-      if (userId && userId !== "guest" && isOnline()) {
-        await batchSaveBankQuestions(allGenerated, userId).catch(() => {});
+      // Deduplicate semantically against active course bank + within batch BEFORE saving to Firestore
+      const existingCoursePool: DedupQuestionInput[] = combinedQuestions
+        .filter(
+          (q) =>
+            matchesSelectedCourse(q) &&
+            q.reviewStatus !== "archived" &&
+            q.dedupStatus !== "archived_duplicate"
+        )
+        .map((q) => ({
+          id: q.id,
+          question: q.question,
+          questionType: q.questionType,
+          option_a: q.option_a,
+          option_b: q.option_b,
+          option_c: q.option_c,
+          option_d: q.option_d,
+          correct_answer: q.correct_answer,
+          subject: q.subject,
+          topic: q.topic,
+          courseId: q.courseId,
+          courseCode: q.courseCode,
+          explanation: q.explanation,
+          learningObjective: q.learningObjective,
+          bankScope: "course",
+        }));
+
+      const screen = analyzeImportBatch(
+        allGenerated.map((q, idx) => ({
+          id: q.id || `qe_gen_${idx}`,
+          rowNumber: idx + 1,
+          question: q.question,
+          questionType: q.questionType,
+          option_a: q.option_a,
+          option_b: q.option_b,
+          option_c: q.option_c,
+          option_d: q.option_d,
+          correct_answer: q.correct_answer,
+          subject: title,
+          topic: q.topic,
+          courseId: q.courseId,
+          courseCode: q.courseCode,
+          explanation: q.explanation,
+          learningObjective: q.learningObjective,
+          bankScope: "course",
+        })),
+        existingCoursePool
+      );
+      const cleanToSave = allGenerated.filter((_, idx) => {
+        const cls = screen.results[idx]?.classification;
+        return cls === "new" || cls === "legitimate_variation" || cls === "needs_review";
+      });
+
+      // Only persist unique generated items to Firestore
+      if (cleanToSave.length > 0 && userId && userId !== "guest" && isOnline()) {
+        await batchSaveBankQuestions(cleanToSave, userId).catch(() => {});
         onQuestionsUpdated?.();
       }
 
-      const sessionSlice = allGenerated.slice(0, Math.min(questionCount, allGenerated.length));
-      const ordered = randomizeOrder
-        ? [...sessionSlice].sort(() => Math.random() - 0.5)
-        : sessionSlice;
-      setQuizQuestions(ordered.map((q) => (randomizeOptions ? shuffleOptionsForQuestion(q) : q)));
+      const sessionCandidates = selectDiverseQuestionsForSession(
+        cryptoShuffleLocal(cleanToSave.length > 0 ? cleanToSave : allGenerated).map((q) => ({
+          ...q,
+          bankScope: "course" as const,
+        }))
+      ) as SessionQuestion[];
+
+      const sessionSlice = sessionCandidates.slice(
+        0,
+        Math.min(questionCount, sessionCandidates.length)
+      );
+      const prepared = sessionSlice.map((q) =>
+        randomizeOptions ? shuffleOptionsForQuestion(q) : q
+      );
+      const durationSecs = Math.max(1, defaultDurationMinutes || 30) * 60;
+
+      setSessionId("");
+      setSessionToken("");
+      setSessionDurationSeconds(durationSecs);
+      setBankNotice("");
+      setQuizQuestions(prepared);
       setCurrentIndex(0);
       setSelectedAnswers({});
+      setCheckedFeedback({});
       setFlaggedQuestions({});
       setShowExplanation({});
       setStartTime(Date.now());
       setElapsedSeconds(0);
       setIsPaused(false);
       setStage("quiz");
+
+      persistActiveCbtSnapshot({
+        sessionId: "",
+        sessionToken: "",
+        questions: prepared,
+        selectedAnswers: {},
+        flaggedQuestions: {},
+        checkedFeedback: {},
+        currentIndex: 0,
+        elapsedSeconds: 0,
+        durationSeconds: durationSecs,
+        bankNotice: "",
+      });
     } catch (err: any) {
       setOfflineErrorMsg(err?.message || "Failed to generate course-specific questions.");
     } finally {
@@ -533,142 +866,299 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     }
   };
 
-  // Timer Effect (respects Pause / Resume)
+  // Timer Effect (respects Pause / Resume & saves elapsed progress cleanly every 5s)
   useEffect(() => {
     let timer: any;
     if (stage === "quiz" && !isPaused) {
       timer = setInterval(() => {
-        setElapsedSeconds((prev) => prev + 1);
+        setElapsedSeconds((prev) => {
+          const next = prev + 1;
+          if (next % 5 === 0) {
+            saveLocalActiveSession("cbt", userId, {
+              sessionId,
+              sessionToken,
+              bankScope,
+              subject: resolvedSubjectValue,
+              topic: selectedTopic,
+              difficulty: selectedDifficulty,
+              mode: quizMode,
+              durationSeconds: sessionDurationSeconds,
+              remainingSeconds: Math.max(0, sessionDurationSeconds - next),
+              elapsedSeconds: next,
+              currentIndex,
+              questionIds: quizQuestions.map((q) => q.id),
+              questions: quizQuestions,
+              selectedAnswers,
+              flaggedQuestions,
+              checkedFeedback,
+              bankNotice,
+            });
+          }
+          return next;
+        });
       }, 1000);
     }
     return () => clearInterval(timer);
-  }, [stage, isPaused]);
+  }, [stage, isPaused, sessionId, sessionToken, currentIndex, selectedAnswers, flaggedQuestions, checkedFeedback]);
+
+  // Auto-submit when Timed CBT duration reaches zero
+  useEffect(() => {
+    if (
+      stage === "quiz" &&
+      quizMode === "Timed CBT" &&
+      !isPaused &&
+      sessionDurationSeconds > 0 &&
+      elapsedSeconds >= sessionDurationSeconds &&
+      !autoSubmittedRef.current
+    ) {
+      autoSubmittedRef.current = true;
+      handleFinishQuiz();
+    }
+  }, [stage, quizMode, isPaused, elapsedSeconds, sessionDurationSeconds]);
+
+  // Persist navigation index when moving between questions
+  useEffect(() => {
+    if (stage === "quiz" && quizQuestions.length > 0) {
+      persistActiveCbtSnapshot({ currentIndex });
+    }
+  }, [currentIndex]);
 
   // Handle Option Selection
-  const handleSelectOption = (questionId: string, option: "A" | "B" | "C" | "D") => {
-    setSelectedAnswers((prev) => {
-      const next = { ...prev, [questionId]: option };
-      if (userId && userId !== "guest" && isOnline()) {
-        saveActiveExamSession(userId, {
-          subject: resolvedSubjectValue,
-          topic: selectedTopic,
-          mode: quizMode,
-          questionIds: quizQuestions.map((q) => q.id),
-          selectedAnswers: next,
-          flaggedQuestions,
-          currentIndex,
-          elapsedSeconds,
-          remainingSeconds: Math.max(0, quizQuestions.length * 60 - elapsedSeconds),
-        });
-      }
-      return next;
-    });
+  const handleSelectOption = async (questionId: string, option: "A" | "B" | "C" | "D") => {
+    const nextAnswers = { ...selectedAnswers, [questionId]: option };
+    setSelectedAnswers(nextAnswers);
+
+    let nextFeedback = checkedFeedback;
     if (quizMode === "Practice") {
       setShowExplanation((prev) => ({ ...prev, [questionId]: true }));
+      if (sessionId && sessionToken && isOnline()) {
+        try {
+          const resp = await fetch(`/api/cbt/sessions/${encodeURIComponent(sessionId)}/check`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-cbt-token": sessionToken,
+              "x-mediq-user": userId || "guest",
+            },
+            body: JSON.stringify({ questionId, selectedOption: option, sessionToken }),
+          });
+          const data = await resp.json();
+          if (resp.ok && data?.success && data.result) {
+            nextFeedback = {
+              ...checkedFeedback,
+              [questionId]: {
+                isCorrect: Boolean(data.result.isCorrect),
+                correctOption: data.result.correctOption,
+                originalCorrectAnswer: data.result.originalCorrectAnswer,
+                explanation: data.result.explanation || "",
+                source: data.result.source,
+              },
+            };
+            setCheckedFeedback(nextFeedback);
+            setQuizQuestions((prev) =>
+              prev.map((q) =>
+                q.id === questionId
+                  ? {
+                      ...q,
+                      correct_answer: data.result.correctOption,
+                      originalCorrectAnswer: data.result.originalCorrectAnswer,
+                      explanation: data.result.explanation || q.explanation,
+                    }
+                  : q
+              )
+            );
+          }
+        } catch {
+          // Graceful fallback if connection drops mid-practice
+        }
+      }
     }
+
+    persistActiveCbtSnapshot({
+      selectedAnswers: nextAnswers,
+      checkedFeedback: nextFeedback,
+    });
   };
 
   const toggleFlagQuestion = (questionId: string) => {
-    setFlaggedQuestions((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+    setFlaggedQuestions((prev) => {
+      const next = { ...prev, [questionId]: !prev[questionId] };
+      persistActiveCbtSnapshot({ flaggedQuestions: next });
+      return next;
+    });
   };
 
-  // Finish Quiz (calls server-side CBT grading with graceful offline fallback)
+  // Finish Quiz (grades via authoritative server session when available, with offline fallback)
   const handleFinishQuiz = async () => {
     if (quizQuestions.length === 0 || isSubmitting) return;
     setIsSubmitting(true);
     try {
-    const total = quizQuestions.length;
-    let correctCount = 0;
-    let incorrectCount = 0;
-    let unansweredCount = 0;
-    let scorePct = 0;
+      const total = quizQuestions.length;
+      let correctCount = 0;
+      let incorrectCount = 0;
+      let unansweredCount = 0;
+      let scorePct = 0;
+      let finalQuestions = quizQuestions;
+      let userAnswersPayload: QuizAttempt["userAnswers"] = [];
 
-    let gradedRemotely = false;
-    if (isOnline()) {
-      try {
-        const resp = await fetch("/api/cbt/grade", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            negativeMarkingPenalty,
-            passingScorePercent,
-            items: quizQuestions.map((q) => ({
-              questionId: q.id,
-              selectedOption: selectedAnswers[q.id] || "",
-              correctAnswer: q.correct_answer,
-            })),
-          }),
-        });
-        const json = await resp.json();
-        if (resp.ok && json?.success && json.grading) {
-          correctCount = json.grading.correctCount;
-          incorrectCount = json.grading.incorrectCount;
-          unansweredCount = json.grading.unansweredCount;
-          scorePct = json.grading.scorePercentage;
-          gradedRemotely = true;
+      let gradedRemotely = false;
+      if (isOnline() && sessionId && sessionToken) {
+        try {
+          const resp = await fetch(`/api/cbt/sessions/${encodeURIComponent(sessionId)}/grade`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-cbt-token": sessionToken,
+              "x-mediq-user": userId || "guest",
+            },
+            body: JSON.stringify({
+              sessionToken,
+              answers: selectedAnswers,
+              negativeMarkingPenalty,
+              passingScorePercent,
+            }),
+          });
+          const json = await resp.json();
+          if (resp.ok && json?.success && json.grading && Array.isArray(json.grading.results)) {
+            correctCount = json.grading.correctCount;
+            incorrectCount = json.grading.incorrectCount;
+            unansweredCount = json.grading.unansweredCount;
+            scorePct = json.grading.scorePercentage;
+
+            const resultMap = new Map<string, any>();
+            for (const r of json.grading.results) {
+              resultMap.set(r.questionId, r);
+            }
+
+            finalQuestions = quizQuestions.map((q) => {
+              const r = resultMap.get(q.id);
+              if (!r) return q;
+              return {
+                ...q,
+                correct_answer: r.correctOption || q.correct_answer,
+                originalCorrectAnswer: r.originalCorrectAnswer || q.originalCorrectAnswer,
+                optionOrder: r.optionOrder || q.optionOrder,
+                explanation: r.explanation || q.explanation || "",
+                source: r.source || q.source,
+              };
+            });
+
+            userAnswersPayload = finalQuestions.map((q) => {
+              const r = resultMap.get(q.id);
+              const sel = String(selectedAnswers[q.id] || "").trim().toUpperCase();
+              return {
+                questionId: q.id,
+                selectedOption: sel,
+                originalCorrectAnswer: r?.originalCorrectAnswer || q.originalCorrectAnswer,
+                optionOrder: r?.optionOrder || q.optionOrder,
+                isCorrect: Boolean(r?.isCorrect),
+                timeSpentSeconds: Math.round(elapsedSeconds / total),
+                isFlagged: !!flaggedQuestions[q.id],
+              };
+            });
+            gradedRemotely = true;
+          }
+        } catch {
+          gradedRemotely = false;
         }
-      } catch {
-        gradedRemotely = false;
       }
-    }
 
-    if (!gradedRemotely) {
-      quizQuestions.forEach((q) => {
-        const ans = String(selectedAnswers[q.id] || "").trim().toUpperCase();
-        const expected = String(q.correct_answer || "").trim().toUpperCase();
-        if (!ans) {
-          unansweredCount++;
-        } else if (expected && ans === expected) {
-          correctCount++;
-        } else {
-          incorrectCount++;
+      if (!gradedRemotely && isOnline() && quizQuestions.every((q) => Boolean(q.correct_answer))) {
+        try {
+          const resp = await fetch("/api/cbt/grade", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              negativeMarkingPenalty,
+              passingScorePercent,
+              items: quizQuestions.map((q) => ({
+                questionId: q.id,
+                selectedOption: selectedAnswers[q.id] || "",
+                correctAnswer: q.correct_answer,
+              })),
+            }),
+          });
+          const json = await resp.json();
+          if (resp.ok && json?.success && json.grading) {
+            correctCount = json.grading.correctCount;
+            incorrectCount = json.grading.incorrectCount;
+            unansweredCount = json.grading.unansweredCount;
+            scorePct = json.grading.scorePercentage;
+            gradedRemotely = true;
+          }
+        } catch {
+          gradedRemotely = false;
         }
-      });
-      const penalty = Math.max(0, Math.min(Number(negativeMarkingPenalty) || 0, 1));
-      const rawNet = Math.max(0, correctCount - incorrectCount * penalty);
-      scorePct = Math.min(100, Math.max(0, Math.round((rawNet / total) * 100)));
-    }
+      }
 
-    const attempt: QuizAttempt = {
-      id: `attempt-${Date.now()}`,
-      userId,
-      date: new Date().toISOString().replace("T", " ").slice(0, 16),
-      category: bankScope === "english" ? "Use of English" : selectedCategory,
-      subject: bankScope === "english" ? "Use of English" : resolvedSubjectValue,
-      courseId: bankScope === "english" ? undefined : selectedCourseObj?.id,
-      courseCode: bankScope === "english" ? undefined : currentSubjectOption?.courseCode,
-      topic: selectedTopic,
-      difficulty: selectedDifficulty,
-      totalQuestions: total,
-      correctCount,
-      incorrectCount,
-      unansweredCount,
-      scorePercentage: scorePct,
-      timeTakenSeconds: elapsedSeconds,
-      mode: quizMode,
-      userAnswers: quizQuestions.map((q) => {
-        const sel = String(selectedAnswers[q.id] || "").trim().toUpperCase();
-        const exp = String(q.correct_answer || "").trim().toUpperCase();
-        return {
-          questionId: q.id,
-          selectedOption: sel,
-          isCorrect: Boolean(exp && sel === exp),
-          timeSpentSeconds: Math.round(elapsedSeconds / total),
-          isFlagged: !!flaggedQuestions[q.id],
-        };
-      }),
-      isSynced: isOnline(),
-    };
+      if (!gradedRemotely) {
+        finalQuestions.forEach((q) => {
+          const ans = String(selectedAnswers[q.id] || "").trim().toUpperCase();
+          const expected = String(q.correct_answer || "").trim().toUpperCase();
+          if (!ans) {
+            unansweredCount++;
+          } else if (expected && ans === expected) {
+            correctCount++;
+          } else {
+            incorrectCount++;
+          }
+        });
+        const penalty = Math.max(0, Math.min(Number(negativeMarkingPenalty) || 0, 1));
+        const rawNet = Math.max(0, correctCount - incorrectCount * penalty);
+        scorePct = Math.min(100, Math.max(0, Math.round((rawNet / total) * 100)));
+      }
 
-    if (userId && userId !== "guest") {
-      clearActiveExamSession(userId);
-    }
+      if (userAnswersPayload.length === 0) {
+        userAnswersPayload = finalQuestions.map((q) => {
+          const sel = String(selectedAnswers[q.id] || "").trim().toUpperCase();
+          const exp = String(q.correct_answer || "").trim().toUpperCase();
+          return {
+            questionId: q.id,
+            selectedOption: sel,
+            originalCorrectAnswer: q.originalCorrectAnswer,
+            optionOrder: q.optionOrder,
+            isCorrect: Boolean(exp && sel === exp),
+            timeSpentSeconds: Math.round(elapsedSeconds / total),
+            isFlagged: !!flaggedQuestions[q.id],
+          };
+        });
+      }
 
-    saveOfflineAttempt(attempt);
-    setLastAttempt(attempt);
-    onQuizComplete(attempt);
-    setShowSubmitModal(false);
-    setStage("result");
+      setQuizQuestions(finalQuestions);
+
+      const attempt: QuizAttempt = {
+        id: `attempt-${Date.now()}`,
+        sessionId: sessionId || undefined,
+        userId,
+        date: new Date().toISOString().replace("T", " ").slice(0, 16),
+        category: bankScope === "english" ? "Use of English" : selectedCategory,
+        subject: bankScope === "english" ? "Use of English" : resolvedSubjectValue,
+        courseId: bankScope === "english" ? undefined : selectedCourseObj?.id,
+        courseCode: bankScope === "english" ? undefined : currentSubjectOption?.courseCode,
+        topic: selectedTopic,
+        difficulty: selectedDifficulty,
+        questionIds: finalQuestions.map((q) => q.id),
+        totalQuestions: total,
+        correctCount,
+        incorrectCount,
+        unansweredCount,
+        scorePercentage: scorePct,
+        timeTakenSeconds: elapsedSeconds,
+        mode: quizMode,
+        userAnswers: userAnswersPayload,
+        isSynced: isOnline(),
+      };
+
+      clearLocalActiveSession("cbt", userId);
+      if (userId && userId !== "guest") {
+        clearActiveExamSession(userId);
+      }
+
+      saveOfflineAttempt(attempt);
+      setLastAttempt(attempt);
+      onQuizComplete(attempt);
+      setShowSubmitModal(false);
+      setStage("result");
     } finally {
       setIsSubmitting(false);
     }
@@ -683,7 +1173,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     if (!lastAttempt) return;
 
     const studentName = user?.fullName || "Student / Candidate";
-    const studentType = user?.userType || "Medical & Health Sciences";
+    const studentType = user?.userType || "Academic Candidate";
     const institution = user?.preferredInstitution || user?.institution || "MEDIQ Learning Network";
     const timeFormatted = `${Math.floor(lastAttempt.timeTakenSeconds / 60)}m ${lastAttempt.timeTakenSeconds % 60}s`;
 
@@ -791,17 +1281,84 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       <div className="max-w-4xl mx-auto space-y-6">
         {/* STAGE 1: SETUP FORM */}
         {stage === "setup" && (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
-            <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
-              <span className="text-xs font-bold text-teal-600 dark:text-teal-400 uppercase tracking-wider">
-                Exam & CBT Engine
-              </span>
-              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
-                Configure Practice & CBT Test
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Select your pathway, subject, topic, assessment mode, and question pool.
-              </p>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-8 shadow-xl space-y-6">
+            <div className="border-b border-slate-100 dark:border-slate-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-xs font-bold text-teal-600 dark:text-teal-400 uppercase tracking-wider">
+                  CBT Examination Centre
+                </span>
+                <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
+                  Configure Practice &amp; Timed CBT Exam
+                </h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Select your academic pathway, subject or course bank, topic, difficulty, and assessment mode.
+                </p>
+              </div>
+              {onOpenPastQuestions && (
+                <button
+                  type="button"
+                  onClick={onOpenPastQuestions}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>Browse Past Questions</span>
+                </button>
+              )}
+            </div>
+
+            {/* One-tap Examination Pathway Presets */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              {[
+                {
+                  id: "jamb",
+                  label: "JAMB / UTME",
+                  sub: "UTME Readiness",
+                  apply: () => {
+                    setBankScope("course");
+                    setSelectedCategory("JAMB / UTME");
+                    setSelectedTopic("All");
+                  },
+                  active: bankScope === "course" && selectedCategory.includes("JAMB"),
+                },
+                {
+                  id: "university",
+                  label: "University Courses",
+                  sub: "Code-based CBT",
+                  apply: () => {
+                    setBankScope("course");
+                    setSelectedCategory("University");
+                    setSelectedTopic("All");
+                  },
+                  active:
+                    bankScope === "course" &&
+                    !selectedCategory.includes("JAMB"),
+                },
+                {
+                  id: "english",
+                  label: "Use of English",
+                  sub: "Independent Bank",
+                  apply: () => {
+                    setBankScope("english");
+                    setSelectedSubject("Use of English");
+                    setSelectedTopic("All");
+                  },
+                  active: bankScope === "english",
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={preset.apply}
+                  className={`p-3 rounded-xl border text-left transition-all min-h-[54px] ${
+                    preset.active
+                      ? "border-teal-500 bg-teal-50/60 dark:bg-teal-950/30 text-teal-900 dark:text-teal-200"
+                      : "border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600"
+                  }`}
+                >
+                  <p className="font-bold leading-tight">{preset.label}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{preset.sub}</p>
+                </button>
+              ))}
             </div>
 
             {offlineErrorMsg && (
@@ -881,11 +1438,11 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                     }`}
                   >
                     <div className="font-bold text-xs flex items-center justify-between">
-                      <span>Timed CBT Mode</span>
+                      <span>Timed CBT Mode ({Math.max(1, defaultDurationMinutes || 30)} min)</span>
                       <Clock className="w-3.5 h-3.5 text-teal-500" />
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      Simulates real exam conditions. Answers are hidden until test submission.
+                      Fresh random questions &amp; shuffled options. Answers stay hidden until test submission.
                     </p>
                   </button>
 
@@ -1094,11 +1651,90 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             {/* Start Button */}
             <button
               onClick={handleStartQuiz}
-              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-bold text-sm shadow-lg shadow-teal-600/20 transition-all flex items-center justify-center gap-2"
+              disabled={isStartingQuiz}
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 disabled:opacity-60 text-white font-bold text-sm shadow-lg shadow-teal-600/20 transition-all flex items-center justify-center gap-2"
             >
-              <span>Start Assessment ({quizMode})</span>
-              <ArrowRight className="w-4 h-4" />
+              {isStartingQuiz ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Preparing Randomised Exam...</span>
+                </>
+              ) : (
+                <>
+                  <span>Start Assessment ({quizMode})</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
+
+            {/* Real Examination History inside CBT Examination Centre */}
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Examination History ({recentAttempts.length})
+                </h2>
+                <span className="text-[11px] text-slate-500">
+                  Recorded real CBT &amp; practice attempts
+                </span>
+              </div>
+
+              {recentAttempts.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 text-center">
+                  No CBT attempts recorded yet. Complete an examination above to build your score history.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {recentAttempts.slice(0, 5).map((attempt) => {
+                    const passed = attempt.scorePercentage >= passingScorePercent;
+                    return (
+                      <div
+                        key={attempt.id}
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-bold text-slate-900 dark:text-white truncate">
+                            {attempt.subject}
+                            {attempt.topic && attempt.topic !== "All" ? ` · ${attempt.topic}` : ""}
+                          </p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {attempt.date} • {attempt.mode || "CBT"} • {attempt.correctCount}/
+                            {attempt.totalQuestions} correct
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`px-2.5 py-1 rounded-lg font-bold tabular-nums ${
+                              passed
+                                ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300"
+                                : "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300"
+                            }`}
+                          >
+                            {attempt.scorePercentage}%
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (attempt.subject === "Use of English") {
+                                setBankScope("english");
+                                setSelectedSubject("Use of English");
+                              } else {
+                                setBankScope("course");
+                                setSelectedSubject(attempt.subject);
+                              }
+                              setSelectedTopic(attempt.topic || "All");
+                              window.scrollTo({ top: 0, behavior: "smooth" });
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-teal-500 font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            Select
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1109,7 +1745,11 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex items-center justify-between text-xs">
               <div className="flex items-center gap-3">
                 <button
-                  onClick={() => setStage("setup")}
+                  onClick={() => {
+                    clearLocalActiveSession("cbt", userId);
+                    if (userId && userId !== "guest") clearActiveExamSession(userId);
+                    setStage("setup");
+                  }}
                   className="text-slate-400 hover:text-slate-600 dark:hover:text-white"
                   title="Exit Quiz"
                 >
@@ -1169,17 +1809,40 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                   <span className="hidden sm:inline">{isPaused ? "Resume" : "Pause"}</span>
                 </button>
 
-                <div className="flex items-center gap-2 font-mono text-slate-600 dark:text-slate-300 font-bold bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg">
-                  <Clock className="w-4 h-4 text-teal-500" />
-                  <span>
-                    {Math.floor(elapsedSeconds / 60)
-                      .toString()
-                      .padStart(2, "0")}
-                    :{(elapsedSeconds % 60).toString().padStart(2, "0")}
-                  </span>
-                </div>
+                {(() => {
+                  const displaySecs =
+                    quizMode === "Timed CBT"
+                      ? Math.max(0, sessionDurationSeconds - elapsedSeconds)
+                      : elapsedSeconds;
+                  const lowTime = quizMode === "Timed CBT" && displaySecs <= 120;
+                  return (
+                    <div
+                      className={`flex items-center gap-2 font-mono font-bold px-2.5 py-1 rounded-lg ${
+                        lowTime
+                          ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      }`}
+                      title={quizMode === "Timed CBT" ? "Remaining exam time" : "Elapsed practice time"}
+                    >
+                      <Clock className={`w-4 h-4 ${lowTime ? "text-rose-500" : "text-teal-500"}`} />
+                      <span>
+                        {Math.floor(displaySecs / 60)
+                          .toString()
+                          .padStart(2, "0")}
+                        :{(displaySecs % 60).toString().padStart(2, "0")}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
+
+            {bankNotice && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{bankNotice}</span>
+              </div>
+            )}
 
             {/* Question Palette Navigation Bar */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
@@ -1273,89 +1936,106 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                   </div>
 
                   {/* Options A, B, C, D */}
-                  <div className="space-y-3">
-                    {[
-                      { key: "A", label: q.option_a },
-                      { key: "B", label: q.option_b },
-                      { key: "C", label: q.option_c },
-                      { key: "D", label: q.option_d },
-                    ].map((opt) => {
-                      const isSelected = selectedOpt === opt.key;
-                      const isCorrect = opt.key === q.correct_answer;
+                  {(() => {
+                    const feedback = checkedFeedback[q.id];
+                    const resolvedCorrect = feedback?.correctOption || q.correct_answer || "";
+                    const resolvedExplanation = feedback?.explanation || q.explanation || "";
+                    const resolvedSource = feedback?.source || q.source;
+                    const hasPracticeVerdict = quizMode === "Practice" && isAnswered && Boolean(resolvedCorrect);
 
-                      let btnStyle =
-                        "bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60";
+                    return (
+                      <>
+                        <div className="space-y-3">
+                          {[
+                            { key: "A", label: q.option_a },
+                            { key: "B", label: q.option_b },
+                            { key: "C", label: q.option_c },
+                            { key: "D", label: q.option_d },
+                          ].map((opt) => {
+                            const isSelected = selectedOpt === opt.key;
+                            const isCorrect = Boolean(resolvedCorrect && opt.key === resolvedCorrect);
 
-                      if (quizMode === "Practice" && isAnswered) {
-                        if (isCorrect) {
-                          btnStyle =
-                            "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-900 dark:text-emerald-200 font-bold";
-                        } else if (isSelected) {
-                          btnStyle =
-                            "bg-rose-50 dark:bg-rose-950/60 border-rose-500 text-rose-900 dark:text-rose-200 font-bold";
-                        } else {
-                          btnStyle = "opacity-50 bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800";
-                        }
-                      } else if (isSelected) {
-                        btnStyle =
-                          "bg-teal-50 dark:bg-teal-950/40 border-teal-500 text-teal-900 dark:text-teal-200 font-bold ring-1 ring-teal-500";
-                      }
+                            let btnStyle =
+                              "bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60";
 
-                      return (
-                        <button
-                          key={opt.key}
-                          onClick={() => handleSelectOption(q.id, opt.key as any)}
-                          className={`w-full p-4 rounded-xl border text-left text-xs font-medium transition-all flex items-start gap-3 ${btnStyle}`}
-                        >
-                          <span
-                            className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 ${
-                              quizMode === "Practice" && isAnswered && isCorrect
-                                ? "bg-emerald-600 text-white"
-                                : quizMode === "Practice" && isAnswered && isSelected
-                                ? "bg-rose-600 text-white"
-                                : isSelected
-                                ? "bg-teal-600 text-white"
-                                : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+                            if (hasPracticeVerdict) {
+                              if (isCorrect) {
+                                btnStyle =
+                                  "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-900 dark:text-emerald-200 font-bold";
+                              } else if (isSelected) {
+                                btnStyle =
+                                  "bg-rose-50 dark:bg-rose-950/60 border-rose-500 text-rose-900 dark:text-rose-200 font-bold";
+                              } else {
+                                btnStyle = "opacity-50 bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800";
+                              }
+                            } else if (isSelected) {
+                              btnStyle =
+                                "bg-teal-50 dark:bg-teal-950/40 border-teal-500 text-teal-900 dark:text-teal-200 font-bold ring-1 ring-teal-500";
+                            }
+
+                            return (
+                              <button
+                                key={opt.key}
+                                onClick={() => handleSelectOption(q.id, opt.key as any)}
+                                className={`w-full p-4 rounded-xl border text-left text-xs font-medium transition-all flex items-start gap-3 ${btnStyle}`}
+                              >
+                                <span
+                                  className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                                    hasPracticeVerdict && isCorrect
+                                      ? "bg-emerald-600 text-white"
+                                      : hasPracticeVerdict && isSelected
+                                      ? "bg-rose-600 text-white"
+                                      : isSelected
+                                      ? "bg-teal-600 text-white"
+                                      : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+                                  }`}
+                                >
+                                  {opt.key}
+                                </span>
+                                <span className="pt-0.5 leading-relaxed">{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Immediate Practice Rationale & Citation */}
+                        {hasPracticeVerdict && explanationTiming !== "hidden" && (
+                          <div
+                            className={`p-4 rounded-xl border text-xs space-y-2 ${
+                              selectedOpt === resolvedCorrect
+                                ? "bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200"
+                                : "bg-rose-50/80 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200"
                             }`}
                           >
-                            {opt.key}
-                          </span>
-                          <span className="pt-0.5 leading-relaxed">{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                            <div className="flex items-center gap-2 font-bold text-sm">
+                              {selectedOpt === resolvedCorrect ? (
+                                <>
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                                  <span>Correct Answer!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <XCircle className="w-4 h-4 text-rose-600" />
+                                  <span>Incorrect. Correct Option is {resolvedCorrect}</span>
+                                </>
+                              )}
+                            </div>
 
-                  {/* Immediate Practice Rationale & Citation */}
-                  {quizMode === "Practice" && isAnswered && explanationTiming !== "hidden" && (
-                    <div
-                      className={`p-4 rounded-xl border text-xs space-y-2 ${
-                        selectedOpt === q.correct_answer
-                          ? "bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200"
-                          : "bg-rose-50/80 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 font-bold text-sm">
-                        {selectedOpt === q.correct_answer ? (
-                          <>
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            <span>Correct Answer!</span>
-                          </>
-                        ) : (
-                          <>
-                            <XCircle className="w-4 h-4 text-rose-600" />
-                            <span>Incorrect. Correct Option is {q.correct_answer}</span>
-                          </>
+                            {resolvedExplanation && <p className="leading-relaxed">{resolvedExplanation}</p>}
+
+                            {resolvedSource?.title && (
+                              <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                                <strong>Source Reference:</strong> {resolvedSource.title}
+                                {resolvedSource.author ? ` (${resolvedSource.author}` : ""}
+                                {resolvedSource.reference ? `, ${resolvedSource.reference}` : ""}
+                                {resolvedSource.author ? ")" : ""}
+                              </div>
+                            )}
+                          </div>
                         )}
-                      </div>
-
-                      <p className="leading-relaxed">{q.explanation}</p>
-
-                      <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-                        <strong>Source Reference:</strong> {q.source.title} ({q.source.author}, {q.source.reference})
-                      </div>
-                    </div>
-                  )}
+                      </>
+                    );
+                  })()}
 
                   {/* Navigation Buttons */}
                   <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -1524,7 +2204,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                   <div>
                     <span className="text-[10px] text-slate-400 uppercase font-bold block">User Pathway</span>
                     <span className="font-medium text-slate-800 dark:text-slate-200 truncate block">
-                      {user?.userType || "Health Sciences"}
+                      {user?.userType || "Academic Candidate"}
                     </span>
                   </div>
                   <div>

@@ -156,7 +156,11 @@ service cloud.firestore {
         && (!('textbookId' in data) || isStringBounded(data.textbookId, 128))
         && (!('chapter' in data) || isStringBounded(data.chapter, 200))
         && (!('sectionRef' in data) || isStringBounded(data.sectionRef, 200))
-        && (!('pageRef' in data) || isStringBounded(data.pageRef, 80));
+        && (!('pageRef' in data) || isStringBounded(data.pageRef, 80))
+        && (!('dedupClusterId' in data) || isStringBounded(data.dedupClusterId, 120))
+        && (!('dedupStatus' in data) || data.dedupStatus in ['unique', 'archived_duplicate', 'kept_both', 'merged_target'])
+        && (!('duplicateOfId' in data) || isStringBounded(data.duplicateOfId, 160))
+        && (!('mergedFromIds' in data) || (data.mergedFromIds is list && data.mergedFromIds.size() <= 30 && (data.mergedFromIds.size() == 0 || data.mergedFromIds[0] is string)));
     }
 
     function isValidQuizAttempt(data) {
@@ -447,7 +451,11 @@ service cloud.firestore {
         && (!('examCategory' in data) || isStringBounded(data.examCategory, 80))
         && (!('explanation' in data) || isStringBounded(data.explanation, 3000))
         && (!('diagramUrl' in data) || isStringBounded(data.diagramUrl, 500))
-        && (!('sourceClassification' in data) || data.sourceClassification in ['TEXTBOOK-BASED', 'EXTERNALLY SUPPLEMENTED', 'AI-GENERATED', 'VERIFIED']);
+        && (!('sourceClassification' in data) || data.sourceClassification in ['TEXTBOOK-BASED', 'EXTERNALLY SUPPLEMENTED', 'AI-GENERATED', 'VERIFIED'])
+        && (!('dedupClusterId' in data) || isStringBounded(data.dedupClusterId, 120))
+        && (!('dedupStatus' in data) || data.dedupStatus in ['unique', 'archived_duplicate', 'kept_both', 'merged_target'])
+        && (!('duplicateOfId' in data) || isStringBounded(data.duplicateOfId, 160))
+        && (!('mergedFromIds' in data) || (data.mergedFromIds is list && data.mergedFromIds.size() <= 30 && (data.mergedFromIds.size() == 0 || data.mergedFromIds[0] is string)));
     }
 
     function isValidMaterial(data) {
@@ -496,6 +504,57 @@ service cloud.firestore {
         && (!('topic' in data) || isStringBounded(data.topic, 160))
         && (!('correctAnswer' in data) || isStringBounded(data.correctAnswer, 500))
         && (!('explanation' in data) || isStringBounded(data.explanation, 2000));
+    }
+
+    function isValidDedupReview(data) {
+      return data.keys().hasAll(['pairKey', 'primaryId', 'secondaryId', 'decision', 'actorId', 'createdAt'])
+        && data.actorId == request.auth.uid
+        && isStringBounded(data.pairKey, 340)
+        && isStringBounded(data.primaryId, 160)
+        && isStringBounded(data.secondaryId, 160)
+        && data.decision in ['confirmed_duplicate', 'not_duplicate', 'kept_both', 'retained_preferred', 'merged_metadata', 'excluded', 'restored']
+        && (!('category' in data) || isStringBounded(data.category, 60))
+        && (!('confidence' in data) || data.confidence is number)
+        && (!('retainedId' in data) || isStringBounded(data.retainedId, 160))
+        && (!('archivedId' in data) || isStringBounded(data.archivedId, 160))
+        && (!('notes' in data) || isStringBounded(data.notes, 500))
+        && (!('actorEmail' in data) || isStringBounded(data.actorEmail, 200));
+    }
+
+    function isValidDedupExclusion(data) {
+      return data.keys().hasAll(['pairKey', 'primaryId', 'secondaryId', 'decision', 'createdBy', 'createdAt'])
+        && isStringBounded(data.pairKey, 340)
+        && isStringBounded(data.primaryId, 160)
+        && isStringBounded(data.secondaryId, 160)
+        && data.decision in ['not_duplicate', 'kept_both', 'excluded']
+        && isStringBounded(data.createdBy, 128)
+        && (!('reason' in data) || isStringBounded(data.reason, 400))
+        && (!('primaryPreview' in data) || isStringBounded(data.primaryPreview, 240))
+        && (!('secondaryPreview' in data) || isStringBounded(data.secondaryPreview, 240))
+        && (!('createdByEmail' in data) || isStringBounded(data.createdByEmail, 200));
+    }
+
+    function isValidQuestionBackup(data) {
+      return data.keys().hasAll(['bankScope', 'questionId', 'action', 'previousData', 'createdBy', 'createdAt'])
+        && data.bankScope in ['course', 'english']
+        && isStringBounded(data.questionId, 160)
+        && isStringBounded(data.action, 60)
+        && data.previousData is map
+        && isStringBounded(data.createdBy, 128)
+        && (!('relatedPairKey' in data) || isStringBounded(data.relatedPairKey, 340))
+        && (!('restoredAt' in data) || isStringBounded(data.restoredAt, 60))
+        && (!('createdByEmail' in data) || isStringBounded(data.createdByEmail, 200));
+    }
+
+    function isValidDedupSettings(data) {
+      return data.keys().hasAll(['nearMinScore', 'semanticMinScore', 'templateMinScore', 'updatedAt'])
+        && data.nearMinScore is number && data.nearMinScore >= 0.4 && data.nearMinScore <= 1.0
+        && data.semanticMinScore is number && data.semanticMinScore >= 0.4 && data.semanticMinScore <= 1.0
+        && data.templateMinScore is number && data.templateMinScore >= 0.4 && data.templateMinScore <= 1.0
+        && (!('reviewBandLow' in data) || (data.reviewBandLow is number && data.reviewBandLow >= 0.3 && data.reviewBandLow <= 0.95))
+        && (!('aiVerifyBorderline' in data) || data.aiVerifyBorderline is bool)
+        && (!('crossCourseCheck' in data) || data.crossCourseCheck is bool)
+        && (!('updatedBy' in data) || isStringBounded(data.updatedBy, 200));
     }
 
     // Collection Rules
@@ -1133,6 +1192,34 @@ service cloud.firestore {
       allow get: if isValidId(configId) && isSignedIn();
       allow list: if isSignedIn();
       allow create, update, delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /dedupReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(reviewId) && isAdmin() && isValidDedupReview(incoming());
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    match /dedupExclusions/{exclusionId} {
+      allow get: if isValidId(exclusionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(exclusionId) && isAdmin() && isValidDedupExclusion(incoming());
+      allow delete: if isValidId(exclusionId) && isAdmin();
+    }
+
+    match /questionBackups/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(backupId) && isAdmin() && isValidQuestionBackup(incoming());
+      allow delete: if isValidId(backupId) && isAdmin();
+    }
+
+    match /dedupSettings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(settingId) && isAdmin() && isValidDedupSettings(incoming());
+      allow delete: if isValidId(settingId) && isAdmin();
     }
   }
 }

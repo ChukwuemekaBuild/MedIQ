@@ -1,18 +1,15 @@
 import React from "react";
 import {
-  Activity,
   Award,
   BookOpen,
   Brain,
   Calendar,
   ClipboardCheck,
   FileText,
-  FlaskConical,
   GraduationCap,
   Home,
   LayoutDashboard,
   LineChart,
-  Microscope,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -21,10 +18,8 @@ import {
   Stethoscope,
   Users,
   X,
-  ScanSearch,
   Layers,
   Cloud,
-  Upload,
   MessageSquare,
 } from "lucide-react";
 import { ADMIN_ITEM, HOME_ITEMS, NAV_SECTIONS, NavItem } from "../data/navigation";
@@ -37,18 +32,12 @@ export function renderNavIcon(iconName: NavItem["iconName"], className = "w-4 h-
       return <LayoutDashboard className={className} />;
     case "courses":
       return <GraduationCap className={className} />;
+    case "past":
+      return <BookOpen className={className} />;
     case "explore":
       return <Search className={className} />;
     case "tutor":
       return <Brain className={className} />;
-    case "textbooks":
-      return <BookOpen className={className} />;
-    case "anatomy":
-      return <Activity className={className} />;
-    case "lab":
-      return <FlaskConical className={className} />;
-    case "imaging":
-      return <ScanSearch className={className} />;
     case "quiz":
       return <ClipboardCheck className={className} />;
     case "generator":
@@ -57,8 +46,6 @@ export function renderNavIcon(iconName: NavItem["iconName"], className = "w-4 h-
       return <Layers className={className} />;
     case "challenges":
       return <Award className={className} />;
-    case "ml":
-      return <Microscope className={className} />;
     case "analytics":
       return <LineChart className={className} />;
     case "planner":
@@ -67,8 +54,6 @@ export function renderNavIcon(iconName: NavItem["iconName"], className = "w-4 h-
       return <FileText className={className} />;
     case "groups":
       return <Users className={className} />;
-    case "uploads":
-      return <Upload className={className} />;
     case "community":
       return <MessageSquare className={className} />;
     case "clinical":

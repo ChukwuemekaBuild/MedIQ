@@ -3,18 +3,24 @@ import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { initializeFirestore, doc, getDocFromServer } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
 
+const readEnv = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
 const resolvedConfig = {
-  projectId: (import.meta.env.VITE_FIREBASE_PROJECT_ID as string) || firebaseConfig.projectId,
-  appId: (import.meta.env.VITE_FIREBASE_APP_ID as string) || firebaseConfig.appId,
-  apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string) || firebaseConfig.apiKey,
-  authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string) || firebaseConfig.authDomain,
+  projectId: readEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID) || firebaseConfig.projectId,
+  appId: readEnv(import.meta.env.VITE_FIREBASE_APP_ID) || firebaseConfig.appId,
+  apiKey: readEnv(import.meta.env.VITE_FIREBASE_API_KEY) || firebaseConfig.apiKey,
+  authDomain: readEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || firebaseConfig.authDomain,
   firestoreDatabaseId:
-    (import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID as string) ||
+    readEnv(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) ||
     firebaseConfig.firestoreDatabaseId ||
     "(default)",
-  storageBucket: (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string) || firebaseConfig.storageBucket,
+  storageBucket: readEnv(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) || firebaseConfig.storageBucket,
   messagingSenderId:
-    (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string) || firebaseConfig.messagingSenderId,
+    readEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) || firebaseConfig.messagingSenderId,
 };
 
 const app = initializeApp(resolvedConfig);

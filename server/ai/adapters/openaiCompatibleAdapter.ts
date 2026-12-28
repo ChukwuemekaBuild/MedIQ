@@ -4,7 +4,7 @@ import type {
   ProviderConnectivityResult,
   StoredProviderConfig,
 } from "../types";
-import { validateSafeEndpointUrl } from "../security";
+import { redactSecretFromText, validateSafeEndpointUrl } from "../security";
 import {
   ProviderAdapter,
   ProviderRequestError,
@@ -170,7 +170,7 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
     }
 
     try {
-      const resp = await safeFetchJson(
+      let resp = await safeFetchJson(
         `${baseUrl}/chat/completions`,
         {
           method: "POST",
@@ -181,12 +181,36 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
         getSafeBaseUrlHost(provider)
       );
 
+      // Some free models reject response_format: { type: "json_object" } even when they emit valid JSON via system instructions.
+      if (
+        !resp.ok &&
+        resp.status === 400 &&
+        body.response_format &&
+        /response_format|json_object|json mode|unsupported/i.test(
+          String(resp.json?.error?.message || resp.json?.message || resp.rawText || "")
+        )
+      ) {
+        delete body.response_format;
+        resp = await safeFetchJson(
+          `${baseUrl}/chat/completions`,
+          {
+            method: "POST",
+            headers: getProviderHeaders(provider, apiKey),
+            body: JSON.stringify(body),
+          },
+          request.timeoutMs || provider.requestSettings.timeoutMs || 45_000,
+          getSafeBaseUrlHost(provider)
+        );
+      }
+
       if (!resp.ok) {
-        const errMsg =
+        const errMsg = redactSecretFromText(
           resp.json?.error?.message ||
-          resp.json?.message ||
-          resp.rawText.slice(0, 400) ||
-          `HTTP ${resp.status}`;
+            resp.json?.message ||
+            resp.rawText.slice(0, 400) ||
+            `HTTP ${resp.status}`,
+          apiKey
+        );
         const isRL = isRateLimitText(resp.status, errMsg);
         const isAuth = resp.status === 401 || resp.status === 403;
         throw new ProviderRequestError({
@@ -227,9 +251,12 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
       };
     } catch (err: any) {
       if (err instanceof ProviderRequestError) throw err;
-      const msg = err?.name === "AbortError"
-        ? `${provider.displayName} (${request.model}) timed out.`
-        : err?.message || `Failed to call ${provider.displayName}.`;
+      const msg = redactSecretFromText(
+        err?.name === "AbortError"
+          ? `${provider.displayName} (${request.model}) timed out.`
+          : err?.message || `Failed to call ${provider.displayName}.`,
+        apiKey
+      );
       throw new ProviderRequestError({
         message: msg,
         status: err?.name === "AbortError" ? 504 : 502,

@@ -1,6 +1,5 @@
 export type UserType =
   | "JAMB Candidate"
-  | "Secondary School Student"
   | "University Student"
   | "Medical/Health Science Student"
   | "Clinical Practitioner"
@@ -27,10 +26,8 @@ export type SourceClassification =
   | "STUDENT-CREATED";
 
 export type AcademicCategory =
-  | "Secondary School"
   | "JAMB Preparation"
-  | "University"
-  | "Other Academic Preparation";
+  | "University";
 
 export type ReviewStatus = "draft" | "pending" | "approved" | "published" | "rejected" | "archived";
 
@@ -69,8 +66,15 @@ export interface Question {
   chapter?: string;
   sectionRef?: string;
   pageRef?: string;
+  learningObjective?: string;
   diagramUrl?: string;
+  institution?: string;
+  examYear?: number;
   isDownloaded?: boolean;
+  dedupClusterId?: string;
+  dedupStatus?: "unique" | "archived_duplicate" | "kept_both" | "merged_target";
+  duplicateOfId?: string;
+  mergedFromIds?: string[];
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -98,6 +102,8 @@ export interface QuizFilter {
 export interface UserAnswer {
   questionId: string;
   selectedOption: string;
+  originalCorrectAnswer?: string;
+  optionOrder?: string[];
   isCorrect: boolean;
   timeSpentSeconds: number;
   isFlagged?: boolean;
@@ -105,6 +111,7 @@ export interface UserAnswer {
 
 export interface QuizAttempt {
   id: string;
+  sessionId?: string;
   userId: string;
   date: string;
   category: string;
@@ -113,6 +120,7 @@ export interface QuizAttempt {
   courseCode?: string;
   topic: string;
   difficulty: string;
+  questionIds?: string[];
   totalQuestions: number;
   correctCount: number;
   incorrectCount: number;
@@ -688,6 +696,10 @@ export interface EnglishQuestion {
   diagramUrl?: string;
   sourceClassification: SourceClassification;
   reviewStatus: ReviewStatus;
+  dedupClusterId?: string;
+  dedupStatus?: "unique" | "archived_duplicate" | "kept_both" | "merged_target";
+  duplicateOfId?: string;
+  mergedFromIds?: string[];
   createdBy: string;
   createdAt: string;
   updatedAt?: string;
@@ -950,3 +962,66 @@ export interface MaterialBookmark {
   createdAt: string;
 }
 
+export type DedupReviewDecision =
+  | "confirmed_duplicate"
+  | "not_duplicate"
+  | "kept_both"
+  | "retained_preferred"
+  | "merged_metadata"
+  | "excluded"
+  | "restored";
+
+export interface DedupReviewRecord {
+  id: string;
+  pairKey: string;
+  primaryId: string;
+  secondaryId: string;
+  category: string;
+  confidence: number;
+  decision: DedupReviewDecision;
+  retainedId?: string;
+  archivedId?: string;
+  notes?: string;
+  actorId: string;
+  actorEmail?: string;
+  createdAt: string;
+}
+
+export interface DedupExclusionRecord {
+  id: string;
+  pairKey: string;
+  primaryId: string;
+  secondaryId: string;
+  decision: "not_duplicate" | "kept_both" | "excluded";
+  reason: string;
+  primaryPreview?: string;
+  secondaryPreview?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+}
+
+export interface QuestionBackupSnapshot {
+  id: string;
+  bankScope: "course" | "english";
+  questionId: string;
+  action: DedupReviewDecision;
+  relatedPairKey?: string;
+  previousData: Record<string, any>;
+  restoredAt?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+}
+
+export interface DedupSettingsRecord {
+  id: string;
+  nearMinScore: number;
+  semanticMinScore: number;
+  templateMinScore: number;
+  reviewBandLow: number;
+  aiVerifyBorderline: boolean;
+  crossCourseCheck: boolean;
+  updatedBy?: string;
+  updatedAt: string;
+}

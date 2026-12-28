@@ -51,6 +51,10 @@ import {
   AppNotification,
   PracticeChallengeAttempt,
   TutorHelpRequest,
+  DedupReviewRecord,
+  DedupExclusionRecord,
+  QuestionBackupSnapshot,
+  DedupSettingsRecord,
 } from "../types";
 import { writeBatch, startAfter, DocumentSnapshot } from "firebase/firestore";
 import { buildStarterCourses } from "../data/initialCourses";
@@ -140,17 +144,30 @@ export async function deleteTextbook(id: string) {
 // ==========================================
 // QUESTIONS
 // ==========================================
-export async function fetchBankQuestions(includePending = false, maxLimit = 500): Promise<Question[]> {
+export async function fetchBankQuestions(includePending = false, maxLimit = 5000): Promise<Question[]> {
   try {
-    const q = includePending
-      ? query(collection(db, "questions"), limit(maxLimit))
-      : query(
-          collection(db, "questions"),
-          where("reviewStatus", "in", ["approved", "published"]),
-          limit(maxLimit)
-        );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    const pageSize = Math.min(500, Math.max(1, maxLimit));
+    const all: Question[] = [];
+    let cursor: DocumentSnapshot | null = null;
+    while (all.length < maxLimit) {
+      const batchLimit = Math.min(pageSize, maxLimit - all.length);
+      const constraints: any[] = [];
+      if (!includePending) {
+        constraints.push(where("reviewStatus", "in", ["approved", "published"]));
+      }
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(batchLimit));
+      const snap = await getDocs(query(collection(db, "questions"), ...constraints));
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        all.push({ id: d.id, ...(d.data() as any) });
+      }
+      if (snap.docs.length < batchLimit) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return all;
   } catch (e) {
     handleFirestoreError(e, OperationType.LIST, "questions");
   }
@@ -223,6 +240,11 @@ export async function saveBankQuestion(question: Question, uid: string): Promise
         chapter: (question.chapter || "").slice(0, 200),
         sectionRef: (question.sectionRef || "").slice(0, 200),
         pageRef: (question.pageRef || "").slice(0, 80),
+        learningObjective: question.learningObjective ? question.learningObjective.slice(0, 500) : undefined,
+        dedupClusterId: question.dedupClusterId ? question.dedupClusterId.slice(0, 120) : undefined,
+        dedupStatus: question.dedupStatus || undefined,
+        duplicateOfId: question.duplicateOfId ? question.duplicateOfId.slice(0, 160) : undefined,
+        mergedFromIds: Array.isArray(question.mergedFromIds) ? question.mergedFromIds.slice(0, 30) : undefined,
         createdBy: question.createdBy || uid,
         createdAt: question.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -265,7 +287,16 @@ export async function batchSaveBankQuestions(questions: Question[], uid: string)
           semester: (q.semester || "").slice(0, 80),
           examCategory: (q.examCategory || "").slice(0, 80),
           diagramUrl: (q.diagramUrl || "").slice(0, 500),
-          createdBy: uid,
+          textbookId: q.textbookId || undefined,
+          chapter: q.chapter ? q.chapter.slice(0, 200) : undefined,
+          sectionRef: q.sectionRef ? q.sectionRef.slice(0, 200) : undefined,
+          pageRef: q.pageRef ? q.pageRef.slice(0, 80) : undefined,
+          learningObjective: q.learningObjective ? q.learningObjective.slice(0, 500) : undefined,
+          dedupClusterId: q.dedupClusterId ? q.dedupClusterId.slice(0, 120) : undefined,
+          dedupStatus: q.dedupStatus || undefined,
+          duplicateOfId: q.duplicateOfId ? q.duplicateOfId.slice(0, 160) : undefined,
+          mergedFromIds: Array.isArray(q.mergedFromIds) ? q.mergedFromIds.slice(0, 30) : undefined,
+          createdBy: q.createdBy || uid,
           createdAt: q.createdAt || now,
           updatedAt: now,
         })
@@ -318,6 +349,8 @@ export async function saveQuizAttempt(attempt: QuizAttempt, uid: string): Promis
         topic: (attempt.topic || "All").slice(0, 160),
         mode: attempt.mode || "Timed CBT",
         difficulty: attempt.difficulty || "All",
+        sessionId: attempt.sessionId ? attempt.sessionId.slice(0, 128) : undefined,
+        questionIds: Array.isArray(attempt.questionIds) ? attempt.questionIds.slice(0, 100) : undefined,
         totalQuestions: attempt.totalQuestions,
         correctCount: attempt.correctCount,
         incorrectCount: attempt.incorrectCount,
@@ -972,17 +1005,30 @@ export async function seedInitial100LevelCourses(adminUid: string): Promise<Acad
 // ==========================================
 // INDEPENDENT ENGLISH QUESTION BANK
 // ==========================================
-export async function fetchEnglishQuestions(includeAll = false, maxLimit = 500): Promise<EnglishQuestion[]> {
+export async function fetchEnglishQuestions(includeAll = false, maxLimit = 5000): Promise<EnglishQuestion[]> {
   try {
-    const q = includeAll
-      ? query(collection(db, "englishQuestions"), limit(maxLimit))
-      : query(
-          collection(db, "englishQuestions"),
-          where("reviewStatus", "in", ["approved", "published"]),
-          limit(maxLimit)
-        );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as EnglishQuestion));
+    const pageSize = Math.min(500, Math.max(1, maxLimit));
+    const all: EnglishQuestion[] = [];
+    let cursor: DocumentSnapshot | null = null;
+    while (all.length < maxLimit) {
+      const batchLimit = Math.min(pageSize, maxLimit - all.length);
+      const constraints: any[] = [];
+      if (!includeAll) {
+        constraints.push(where("reviewStatus", "in", ["approved", "published"]));
+      }
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(batchLimit));
+      const snap = await getDocs(query(collection(db, "englishQuestions"), ...constraints));
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        all.push({ id: d.id, ...(d.data() as any) } as EnglishQuestion);
+      }
+      if (snap.docs.length < batchLimit) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return all;
   } catch (e) {
     handleFirestoreError(e, OperationType.LIST, "englishQuestions");
   }
@@ -1009,6 +1055,10 @@ export async function saveEnglishQuestion(q: EnglishQuestion, uid: string): Prom
         diagramUrl: (q.diagramUrl || "").slice(0, 500),
         sourceClassification: q.sourceClassification || "VERIFIED",
         reviewStatus: q.reviewStatus || "published",
+        dedupClusterId: q.dedupClusterId ? q.dedupClusterId.slice(0, 120) : undefined,
+        dedupStatus: q.dedupStatus || undefined,
+        duplicateOfId: q.duplicateOfId ? q.duplicateOfId.slice(0, 160) : undefined,
+        mergedFromIds: Array.isArray(q.mergedFromIds) ? q.mergedFromIds.slice(0, 30) : undefined,
         createdBy: q.createdBy || uid,
         createdAt: q.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -1045,6 +1095,10 @@ export async function batchSaveEnglishQuestions(questions: EnglishQuestion[], ui
           diagramUrl: (q.diagramUrl || "").slice(0, 500),
           sourceClassification: q.sourceClassification || "VERIFIED",
           reviewStatus: q.reviewStatus || "published",
+          dedupClusterId: q.dedupClusterId ? q.dedupClusterId.slice(0, 120) : undefined,
+          dedupStatus: q.dedupStatus || undefined,
+          duplicateOfId: q.duplicateOfId ? q.duplicateOfId.slice(0, 160) : undefined,
+          mergedFromIds: Array.isArray(q.mergedFromIds) ? q.mergedFromIds.slice(0, 30) : undefined,
           createdBy: uid,
           createdAt: q.createdAt || now,
           updatedAt: now,
@@ -2318,3 +2372,186 @@ export async function fetchAdminDiscussionsCount(): Promise<number> {
     return 0;
   }
 }
+
+// ==========================================
+// SEMANTIC DEDUPLICATION GOVERNANCE, BACKUPS & ROLLBACK
+// ==========================================
+export async function fetchDedupReviews(maxLimit = 250): Promise<DedupReviewRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, "dedupReviews"), limit(maxLimit)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) } as DedupReviewRecord))
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveDedupReview(record: DedupReviewRecord): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, "dedupReviews", record.id),
+      clean({
+        pairKey: record.pairKey.slice(0, 340),
+        primaryId: record.primaryId.slice(0, 160),
+        secondaryId: record.secondaryId.slice(0, 160),
+        category: record.category.slice(0, 60),
+        confidence: record.confidence,
+        decision: record.decision,
+        retainedId: record.retainedId ? record.retainedId.slice(0, 160) : undefined,
+        archivedId: record.archivedId ? record.archivedId.slice(0, 160) : undefined,
+        notes: record.notes ? record.notes.slice(0, 500) : undefined,
+        actorId: record.actorId.slice(0, 128),
+        actorEmail: record.actorEmail ? record.actorEmail.slice(0, 200) : undefined,
+        createdAt: record.createdAt || new Date().toISOString(),
+      })
+    );
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, `dedupReviews/${record.id}`);
+  }
+}
+
+export async function fetchDedupExclusions(maxLimit = 500): Promise<DedupExclusionRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, "dedupExclusions"), limit(maxLimit)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) } as DedupExclusionRecord))
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveDedupExclusion(record: DedupExclusionRecord): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, "dedupExclusions", record.id),
+      clean({
+        pairKey: record.pairKey.slice(0, 340),
+        primaryId: record.primaryId.slice(0, 160),
+        secondaryId: record.secondaryId.slice(0, 160),
+        decision: record.decision,
+        reason: record.reason.slice(0, 400),
+        primaryPreview: record.primaryPreview ? record.primaryPreview.slice(0, 240) : undefined,
+        secondaryPreview: record.secondaryPreview ? record.secondaryPreview.slice(0, 240) : undefined,
+        createdBy: record.createdBy.slice(0, 128),
+        createdByEmail: record.createdByEmail ? record.createdByEmail.slice(0, 200) : undefined,
+        createdAt: record.createdAt || new Date().toISOString(),
+      })
+    );
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, `dedupExclusions/${record.id}`);
+  }
+}
+
+export async function deleteDedupExclusion(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, "dedupExclusions", id));
+  } catch (e) {
+    handleFirestoreError(e, OperationType.DELETE, `dedupExclusions/${id}`);
+  }
+}
+
+export async function fetchQuestionBackups(maxLimit = 200): Promise<QuestionBackupSnapshot[]> {
+  try {
+    const snap = await getDocs(query(collection(db, "questionBackups"), limit(maxLimit)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) } as QuestionBackupSnapshot))
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveQuestionBackup(snapshot: QuestionBackupSnapshot): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, "questionBackups", snapshot.id),
+      clean({
+        bankScope: snapshot.bankScope,
+        questionId: snapshot.questionId.slice(0, 160),
+        action: snapshot.action,
+        relatedPairKey: snapshot.relatedPairKey ? snapshot.relatedPairKey.slice(0, 340) : undefined,
+        previousData: snapshot.previousData,
+        restoredAt: snapshot.restoredAt || undefined,
+        createdBy: snapshot.createdBy.slice(0, 128),
+        createdByEmail: snapshot.createdByEmail ? snapshot.createdByEmail.slice(0, 200) : undefined,
+        createdAt: snapshot.createdAt || new Date().toISOString(),
+      })
+    );
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, `questionBackups/${snapshot.id}`);
+  }
+}
+
+export async function restoreQuestionBackup(
+  snapshot: QuestionBackupSnapshot,
+  adminUid: string,
+  adminEmail?: string
+): Promise<void> {
+  try {
+    const targetCol = snapshot.bankScope === "english" ? "englishQuestions" : "questions";
+    const now = new Date().toISOString();
+    const restoredPayload: Record<string, any> = clean({
+      ...snapshot.previousData,
+      updatedAt: now,
+    });
+    delete restoredPayload.id;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, targetCol, snapshot.questionId), restoredPayload);
+    batch.set(
+      doc(db, "questionBackups", snapshot.id),
+      clean({
+        ...snapshot,
+        restoredAt: now,
+      })
+    );
+    batch.set(
+      doc(db, "auditLogs", makeDocId("audit")),
+      clean({
+        actorId: adminUid,
+        actorEmail: adminEmail,
+        action: "RESTORE_DEDUP_BACKUP",
+        target: `${targetCol}/${snapshot.questionId}`,
+        previousValue: "archived_or_merged",
+        updatedValue: `restored_from_${snapshot.id}`,
+        createdAt: now,
+      })
+    );
+    await batch.commit();
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, `questionBackups/restore/${snapshot.id}`);
+  }
+}
+
+export async function fetchDedupSettingsDoc(): Promise<DedupSettingsRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, "dedupSettings", "global"));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as any) } as DedupSettingsRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveDedupSettingsDoc(settings: DedupSettingsRecord): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, "dedupSettings", "global"),
+      clean({
+        nearMinScore: settings.nearMinScore,
+        semanticMinScore: settings.semanticMinScore,
+        templateMinScore: settings.templateMinScore,
+        reviewBandLow: settings.reviewBandLow,
+        aiVerifyBorderline: settings.aiVerifyBorderline,
+        crossCourseCheck: settings.crossCourseCheck,
+        updatedBy: settings.updatedBy ? settings.updatedBy.slice(0, 200) : undefined,
+        updatedAt: settings.updatedAt || new Date().toISOString(),
+      })
+    );
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, "dedupSettings/global");
+  }
+}
+

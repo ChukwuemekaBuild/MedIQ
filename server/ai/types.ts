@@ -28,6 +28,23 @@ export const ALLOWED_BUILTIN_PROVIDER_IDS: readonly BuiltInProviderId[] = [
   "ollama",
 ] as const;
 
+export const APPROVED_PROVIDER_IDS: readonly BuiltInProviderId[] = [
+  "gemini",
+  "groq",
+  "openrouter",
+  "cloudflare",
+  "cohere",
+  "nvidia",
+] as const;
+
+export const DEFERRED_PROVIDER_IDS: readonly BuiltInProviderId[] = [
+  "sambanova",
+  "zai",
+  "ollama",
+] as const;
+
+export type AiRoutingStrategy = "priority" | "availability" | "round_robin";
+
 /** Explicitly banned paid-first providers */
 export const BLOCKED_PROVIDER_PATTERN = /\b(openai|anthropic|claude|gpt-4|gpt-3\.5|o1-preview|o3-mini)\b/i;
 
@@ -260,6 +277,8 @@ export interface FreeEligibilityInfo {
   privacyNote: string;
   lastVerifiedAt: string;
   policySummary: string;
+  /** Optional non-blocking notice describing provider-specific trial/dev terms or rate limits */
+  termsNotice?: string;
   /** True when a pricing/terms change tripped the safety lock */
   suspendedForPricingRisk?: boolean;
   suspensionReason?: string;
@@ -314,6 +333,8 @@ export interface StoredProviderConfig {
     testedModel?: string;
     availableModelsCount?: number;
   };
+  lastError?: string;
+  lastErrorAt?: string;
   lastPricingCheckAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -350,6 +371,8 @@ export interface SafeProviderView {
   quotaExhaustedToday: boolean;
   quotaResetAt: string;
   lastTest?: StoredProviderConfig["lastTest"];
+  lastError?: string;
+  lastErrorAt?: string;
   lastPricingCheckAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -372,6 +395,8 @@ export interface AiSafetyAlert {
 export interface AiEngineSettings {
   /** Always true — enforced immutably server-side */
   freeOnlyMode: true;
+  /** How eligible configured providers are ordered: admin priority, availability/quota, or round-robin */
+  routingStrategy: AiRoutingStrategy;
   defaultRoute: TaskRoute;
   fallbackOrder: TaskRoute[];
   taskRoutes: Partial<Record<AiTaskKey, TaskRoute>>;

@@ -2,24 +2,18 @@ import React from "react";
 import {
   ShieldCheck,
   Stethoscope,
-  Activity,
-  FileText,
   AlertTriangle,
   BookOpen,
-  Microscope,
   Sparkles,
-  Search,
   ExternalLink,
 } from "lucide-react";
 
 interface PractitionerDashboardProps {
-  onOpenMlTools: () => void;
   onOpenAiAssistant: () => void;
   onOpenLibrary?: () => void;
 }
 
 export const PractitionerDashboard: React.FC<PractitionerDashboardProps> = ({
-  onOpenMlTools,
   onOpenAiAssistant,
   onOpenLibrary,
 }) => {
@@ -54,24 +48,24 @@ export const PractitionerDashboard: React.FC<PractitionerDashboardProps> = ({
           </div>
         </div>
 
-        {/* 6 CLINICAL MODULE CARDS */}
+        {/* CLINICAL MODULE CARDS */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {/* Module 1: Educational AI & ML Models */}
+          {/* Module 1: AI Tutor & Diagnostic Reasoning */}
           <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3 hover:border-teal-500/50 transition-all">
             <div className="p-2.5 rounded-xl bg-teal-500/10 text-teal-600 dark:text-teal-400 w-fit">
-              <Activity className="w-6 h-6" />
+              <Sparkles className="w-6 h-6" />
             </div>
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              Healthcare AI / ML Tools
+              AI Tutor & Diagnostic Reasoning
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Explore trained machine learning models including the KNN Heart Disease Risk Classifier with model transparency metrics (ROC-AUC, Confusion Matrix).
+              Engage with intelligent multi-model tutoring for clinical pathophysiology, diagnostic case interpretations, and exam review.
             </p>
             <button
-              onClick={onOpenMlTools}
+              onClick={onOpenAiAssistant}
               className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-semibold text-xs transition-colors flex items-center gap-1.5"
             >
-              <span>Explore ML Tools</span>
+              <span>Launch AI Tutor</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
           </div>

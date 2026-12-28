@@ -4,7 +4,7 @@ import type {
   ProviderConnectivityResult,
   StoredProviderConfig,
 } from "../types";
-import { validateSafeEndpointUrl } from "../security";
+import { redactSecretFromText, validateSafeEndpointUrl } from "../security";
 import {
   ProviderAdapter,
   ProviderRequestError,
@@ -120,7 +120,10 @@ export const cloudflareAdapter: ProviderAdapter = {
       }
 
       if (!resp.ok || json?.success === false) {
-        const cfErr = json?.errors?.[0]?.message || json?.messages?.[0]?.message || rawText.slice(0, 350) || `HTTP ${resp.status}`;
+        const cfErr = redactSecretFromText(
+          json?.errors?.[0]?.message || json?.messages?.[0]?.message || rawText.slice(0, 350) || `HTTP ${resp.status}`,
+          apiToken
+        );
         const isRL = isRateLimitText(resp.status, cfErr) || /neuron|daily.*limit|quota/i.test(cfErr);
         const isAuth = resp.status === 401 || resp.status === 403;
         throw new ProviderRequestError({
@@ -158,7 +161,10 @@ export const cloudflareAdapter: ProviderAdapter = {
     } catch (err: any) {
       if (err instanceof ProviderRequestError) throw err;
       throw new ProviderRequestError({
-        message: err?.name === "AbortError" ? `Cloudflare Workers AI (${modelPath}) timed out.` : err?.message || "Cloudflare Workers AI request failed.",
+        message: redactSecretFromText(
+          err?.name === "AbortError" ? `Cloudflare Workers AI (${modelPath}) timed out.` : err?.message || "Cloudflare Workers AI request failed.",
+          apiToken
+        ),
         status: err?.name === "AbortError" ? 504 : 502,
         providerId: provider.id,
         model: modelPath,

@@ -4,7 +4,8 @@ import type {
   ProviderConnectivityResult,
   StoredProviderConfig,
 } from "../types";
-import { validateSafeEndpointUrl } from "../security";
+import { redactSecretFromText, validateSafeEndpointUrl } from "../security";
+import { safeFetchJson } from "./openaiCompatibleAdapter";
 import {
   ProviderAdapter,
   ProviderRequestError,
@@ -97,7 +98,10 @@ export const cohereAdapter: ProviderAdapter = {
       }
 
       if (!resp.ok) {
-        const msg = json?.message || rawText.slice(0, 350) || `HTTP ${resp.status}`;
+        const msg = redactSecretFromText(
+          json?.message || rawText.slice(0, 350) || `HTTP ${resp.status}`,
+          apiKey
+        );
         const isRL = isRateLimitText(resp.status, msg);
         const isAuth = resp.status === 401 || resp.status === 403;
         throw new ProviderRequestError({
@@ -133,7 +137,10 @@ export const cohereAdapter: ProviderAdapter = {
     } catch (err: any) {
       if (err instanceof ProviderRequestError) throw err;
       throw new ProviderRequestError({
-        message: err?.name === "AbortError" ? `Cohere (${request.model}) timed out.` : err?.message || "Cohere request failed.",
+        message: redactSecretFromText(
+          err?.name === "AbortError" ? `Cohere (${request.model}) timed out.` : err?.message || "Cohere request failed.",
+          apiKey
+        ),
         status: err?.name === "AbortError" ? 504 : 502,
         providerId: provider.id,
         model: request.model,
@@ -153,26 +160,31 @@ export const cohereAdapter: ProviderAdapter = {
     const testedModel = model || provider.defaultModel || "c4ai-command-r7b-12-2024";
     const start = Date.now();
     try {
-      const mResp = await fetch("https://api.cohere.com/v1/models", {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        redirect: "manual",
-      });
+      const mResp = await safeFetchJson(
+        "https://api.cohere.com/v1/models",
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${apiKey}` },
+        },
+        10_000,
+        "api.cohere.com"
+      );
       if (mResp.status === 401 || mResp.status === 403) {
         return {
           ok: false,
           status: "temporarily_unavailable",
           latencyMs: Date.now() - start,
-          message: `Cohere authentication failed (HTTP ${mResp.status}). Check your trial API key.`,
+          message: `Cohere authentication failed (HTTP ${mResp.status}). Check your Cohere API key.`,
           testedModel,
           checkedAt,
         };
       }
       let availableModels: string[] | undefined;
-      if (mResp.ok) {
-        const mj: any = await mResp.json().catch(() => null);
-        if (Array.isArray(mj?.models)) {
-          availableModels = mj.models.map((m: any) => String(m?.name || "")).filter(Boolean).slice(0, 60);
-        }
+      if (mResp.ok && Array.isArray(mResp.json?.models)) {
+        availableModels = mResp.json.models
+          .map((m: any) => String(m?.name || ""))
+          .filter(Boolean)
+          .slice(0, 80);
       }
       await this.execute(provider, apiKey, {
         model: testedModel,
@@ -181,11 +193,14 @@ export const cohereAdapter: ProviderAdapter = {
         temperature: 0,
         timeoutMs: 15_000,
       });
+      const isTestingOnly = provider.freeEligibility.restrictedToTesting;
       return {
         ok: true,
-        status: "restricted_to_testing",
+        status: isTestingOnly ? "restricted_to_testing" : "connection_tested",
         latencyMs: Date.now() - start,
-        message: `Connected to Cohere (${testedModel}). Trial key is restricted to non-commercial testing only (1,000 calls/month cap) — blocked from live student production traffic.`,
+        message: isTestingOnly
+          ? `Connected to Cohere (${testedModel}). Provider is currently restricted to non-production testing only.`
+          : `Connected to Cohere (${testedModel}). Respect free trial limits (20 RPM, 1,000 calls/month).`,
         testedModel,
         availableModels,
         checkedAt,
@@ -196,7 +211,7 @@ export const cohereAdapter: ProviderAdapter = {
         ok: false,
         status: isRL ? "quota_exhausted" : "temporarily_unavailable",
         latencyMs: Date.now() - start,
-        message: err?.message || "Failed to verify Cohere trial connection.",
+        message: redactSecretFromText(err?.message || "Failed to verify Cohere connection.", apiKey),
         testedModel,
         checkedAt,
       };

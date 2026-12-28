@@ -1,9 +1,11 @@
 import React from "react";
 
+const BASE_URL = import.meta.env.BASE_URL || "/";
+
 export const INSTITUTION_CREST_LOGO =
-  "/assets/aistudio/Screenshot_2026-11-30_031951_ebdd5a2e.png";
+  `${BASE_URL}assets/aistudio/Screenshot_2026-11-30_031951_ebdd5a2e.png`;
 export const MEDIQ_WORDMARK_LOGO =
-  "/assets/aistudio/Screenshot_2026-12-26_124840_5b500fb0.png";
+  `${BASE_URL}assets/aistudio/Screenshot_2026-12-26_124840_5b500fb0.png`;
 
 interface MediqLogoProps {
   className?: string;

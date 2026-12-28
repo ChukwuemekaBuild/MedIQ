@@ -15,13 +15,13 @@ import { QuizAttempt, TextbookRecord } from "../types";
 
 interface AnalyticsAndWeaknessProps {
   attempts: QuizAttempt[];
-  textbooks: TextbookRecord[];
+  textbooks?: TextbookRecord[];
   onPracticeTopic: (subject: string, topic: string) => void;
 }
 
 export const AnalyticsAndWeakness: React.FC<AnalyticsAndWeaknessProps> = ({
   attempts,
-  textbooks,
+  textbooks = [],
   onPracticeTopic,
 }) => {
   const [tab, setTab] = useState<"analytics" | "weakness" | "predictive">("analytics");
@@ -29,7 +29,7 @@ export const AnalyticsAndWeakness: React.FC<AnalyticsAndWeaknessProps> = ({
   const [weakAnalysis, setWeakAnalysis] = useState<any>(null);
   const [weakError, setWeakError] = useState("");
 
-  const [predSubject, setPredSubject] = useState("Medical Laboratory Science");
+  const [predSubject, setPredSubject] = useState("Biology");
   const [predSyllabus, setPredSyllabus] = useState("");
   const [predLoading, setPredLoading] = useState(false);
   const [predData, setPredData] = useState<any>(null);

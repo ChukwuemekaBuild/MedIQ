@@ -31,9 +31,10 @@ import {
   logAiUsage,
 } from "../services/firestoreService";
 import { generateQuestionBatch } from "../services/questionGeneratorService";
+import { analyzeImportBatch, DedupQuestionInput } from "../../shared/semanticDedup";
 
 interface QuestionGeneratorProps {
-  textbooks: TextbookRecord[];
+  textbooks?: TextbookRecord[];
   courses?: AcademicCourse[];
   existingQuestions?: Question[];
   onStartPracticeWithGenerated?: (questions: Question[]) => void;
@@ -49,7 +50,7 @@ function normalizeStem(text: string): string {
 }
 
 export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
-  textbooks,
+  textbooks = [],
   courses = [],
   existingQuestions = [],
   onStartPracticeWithGenerated,
@@ -61,7 +62,7 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
   const [selectedCourseId, setSelectedCourseId] = useState<string>(
     activeCourses[0]?.id || ""
   );
-  const [customSubject, setCustomSubject] = useState("Medical Laboratory Science");
+  const [customSubject, setCustomSubject] = useState("Biology");
   const [topic, setTopic] = useState("");
   const [questionType, setQuestionType] = useState<QuestionType>("mcq");
   const [difficulty, setDifficulty] = useState<QuestionDifficulty>("Intermediate");
@@ -95,16 +96,65 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
     ? `${selectedCourse.code} — ${selectedCourse.title}`
     : customSubject;
 
-  const existingCourseStems = useMemo(() => {
-    const filtered = selectedCourse
-      ? existingQuestions.filter(
+  const existingCourseQuestions = useMemo(() => {
+    const active = existingQuestions.filter(
+      (q) => q.reviewStatus !== "archived" && q.dedupStatus !== "archived_duplicate"
+    );
+    return selectedCourse
+      ? active.filter(
           (q) =>
             (q.courseCode && q.courseCode.toUpperCase() === selectedCourse.code.toUpperCase()) ||
             q.courseId === selectedCourse.id
         )
-      : existingQuestions;
-    return new Set(filtered.map((q) => normalizeStem(q.question)).filter(Boolean));
+      : active;
   }, [existingQuestions, selectedCourse]);
+
+  const existingCourseStems = useMemo(
+    () => new Set(existingCourseQuestions.map((q) => normalizeStem(q.question)).filter(Boolean)),
+    [existingCourseQuestions]
+  );
+
+  const existingCourseDedupInputs = useMemo<DedupQuestionInput[]>(
+    () =>
+      existingCourseQuestions.map((q) => ({
+        id: q.id,
+        question: q.question,
+        questionType: q.questionType,
+        option_a: q.option_a,
+        option_b: q.option_b,
+        option_c: q.option_c,
+        option_d: q.option_d,
+        correct_answer: q.correct_answer,
+        subject: q.subject,
+        topic: q.topic,
+        courseId: q.courseId,
+        courseCode: q.courseCode,
+        explanation: q.explanation,
+        learningObjective: q.learningObjective,
+        reviewStatus: q.reviewStatus,
+        bankScope: "course",
+      })),
+    [existingCourseQuestions]
+  );
+
+  const toDedupCandidate = (q: Question, rowNumber: number): DedupQuestionInput & { rowNumber: number } => ({
+    id: q.id || `draft_${rowNumber}`,
+    rowNumber,
+    question: q.question,
+    questionType: q.questionType,
+    option_a: q.option_a,
+    option_b: q.option_b,
+    option_c: q.option_c,
+    option_d: q.option_d,
+    correct_answer: q.correct_answer,
+    subject: selectedCourse ? selectedCourse.title : q.subject,
+    topic: q.topic,
+    courseId: selectedCourse?.id || q.courseId,
+    courseCode: selectedCourse?.code || q.courseCode,
+    explanation: q.explanation,
+    learningObjective: q.learningObjective,
+    bankScope: "course",
+  });
 
   const matchingTextbooks = useMemo(() => {
     if (!selectedCourse) return textbooks;
@@ -147,8 +197,15 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
         }
       }
 
-      const existingStemsList = Array.from(existingCourseStems).slice(0, 30);
       const effectiveTopic = topic.trim() || selectedCourse?.topics?.[0] || "Core Concepts";
+      const topicNorm = effectiveTopic.toLowerCase();
+      const prioritizedStems = [
+        ...existingCourseQuestions.filter((q) => (q.topic || "").toLowerCase().includes(topicNorm)),
+        ...existingCourseQuestions.filter((q) => !(q.topic || "").toLowerCase().includes(topicNorm)),
+      ]
+        .map((q) => q.question)
+        .filter(Boolean)
+        .slice(0, 40);
       const batchRequestCount = Math.min(15, Math.max(12, count));
 
       const result = await generateQuestionBatch({
@@ -162,7 +219,7 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
         academicLevel: selectedCourse?.academicLevel || academicLevel,
         sourceMaterial: combinedSource,
         textbookTitle,
-        existingQuestions: existingStemsList,
+        existingQuestions: prioritizedStems,
       });
 
       const items: Question[] = result.questions.map((q: Question) => ({
@@ -175,8 +232,19 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
         semester: selectedCourse?.semester || "",
       }));
 
-      const visible = items.slice(0, count);
-      const extras = items.slice(count);
+      // Semantic + template dedup screening against full course bank & within generated batch
+      const dedupScreen = analyzeImportBatch(
+        items.map((q, idx) => toDedupCandidate(q, idx + 1)),
+        existingCourseDedupInputs
+      );
+      const cleanItems = items.filter((_, idx) => {
+        const cls = dedupScreen.results[idx]?.classification;
+        return cls === "new" || cls === "legitimate_variation";
+      });
+      const screenedCount = items.length - cleanItems.length;
+
+      const visible = cleanItems.slice(0, count);
+      const extras = cleanItems.slice(count);
       setGenerated(visible);
       setReservePool(extras);
       setLastModel(result.model);
@@ -186,8 +254,14 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
       const parts: string[] = [];
       if (result.cached) parts.push("Reused cached batch (0 new AI requests).");
       if (extras.length > 0) parts.push(`${extras.length} extra question(s) queued in reserve for instant swaps.`);
-      if (result.duplicatesFiltered > 0) parts.push(`Filtered ${result.duplicatesFiltered} duplicate/incomplete draft(s).`);
-      if (parts.length > 0) setNotice(parts.join(" "));
+      if (result.duplicatesFiltered + screenedCount > 0) {
+        parts.push(`Filtered ${result.duplicatesFiltered + screenedCount} exact/semantic/template duplicate(s).`);
+      }
+      if (visible.length === 0) {
+        setError("All generated drafts overlapped existing bank questions. Try another topic or click Generate again.");
+      } else if (parts.length > 0) {
+        setNotice(parts.join(" "));
+      }
       if (firebaseUser) logAiUsage(firebaseUser.uid, "question_generator", result.model, "success");
     } catch (err: any) {
       setError(err?.message || "Failed to generate questions.");
@@ -245,7 +319,22 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
         courseTitle: selectedCourse?.title || target.courseTitle,
         subject: selectedCourse ? selectedCourse.title : target.subject,
       }));
-      const [replacement, ...newReserve] = mapped;
+      const regenPool = [
+        ...existingCourseDedupInputs,
+        ...generated.filter((g) => g.id !== target.id).map((g, i) => toDedupCandidate(g, 900 + i)),
+      ];
+      const regenScreen = analyzeImportBatch(
+        mapped.map((q, i) => toDedupCandidate(q, i + 1)),
+        regenPool
+      );
+      const cleanMapped = mapped.filter((_, i) => {
+        const cls = regenScreen.results[i]?.classification;
+        return cls === "new" || cls === "legitimate_variation";
+      });
+      if (cleanMapped.length === 0) {
+        throw new Error("Replacement batch overlapped existing questions. Please try again or pick a subtopic.");
+      }
+      const [replacement, ...newReserve] = cleanMapped;
       setGenerated((prev) => prev.map((item) => (item.id === target.id ? replacement : item)));
       setReservePool(newReserve);
       setLastModel(result.model);
@@ -256,7 +345,7 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
         delete next[target.id];
         return next;
       });
-      setNotice(`Replaced question and cached ${newReserve.length} more in reserve.`);
+      setNotice(`Replaced question and cached ${newReserve.length} verified unique item(s) in reserve.`);
       setTimeout(() => setNotice(""), 3000);
       if (firebaseUser) logAiUsage(firebaseUser.uid, "question_generator", result.model, "success");
     } catch (err: any) {
@@ -269,6 +358,14 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
   const submitForReview = async (q: Question) => {
     if (!firebaseUser) {
       setError("Sign in to save questions to the course bank.");
+      return;
+    }
+    const check = analyzeImportBatch([toDedupCandidate(q, 1)], existingCourseDedupInputs);
+    const res = check.results[0];
+    if (res && ["exact", "near", "semantic", "template"].includes(res.classification)) {
+      setError(
+        `Blocked save: ${res.classification} duplicate (${res.bestMatch?.confidence ?? 0}% match) of existing question "${res.bestMatch?.matchedQuestion?.slice(0, 90) || res.bestMatch?.matchedId}".`
+      );
       return;
     }
     try {
@@ -305,10 +402,26 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
     const unsaved = generated.filter((q) => !submittedIds[q.id]);
     if (unsaved.length === 0) return;
 
+    const batchScreen = analyzeImportBatch(
+      unsaved.map((q, idx) => toDedupCandidate(q, idx + 1)),
+      existingCourseDedupInputs
+    );
+    const cleanUnsaved = unsaved.filter((_, idx) => {
+      const cls = batchScreen.results[idx]?.classification;
+      return cls === "new" || cls === "legitimate_variation" || cls === "needs_review";
+    });
+    const blockedCount = unsaved.length - cleanUnsaved.length;
+    if (cleanUnsaved.length === 0) {
+      setError(
+        `Blocked all ${blockedCount} draft(s): detected as exact, near, semantic, or template duplicates of existing bank questions.`
+      );
+      return;
+    }
+
     setSavingAll(true);
     setError("");
     try {
-      const prepared = unsaved.map((q) => ({
+      const prepared = cleanUnsaved.map((q) => ({
         ...q,
         courseId: selectedCourse?.id || q.courseId,
         courseCode: selectedCourse?.code || q.courseCode,
@@ -323,9 +436,10 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
       setSubmittedIds(nextMap);
       onQuestionsUpdated?.();
       setNotice(
-        isAdmin
+        (isAdmin
           ? `Saved & approved ${prepared.length} question(s) into ${selectedCourse?.code || "the question bank"}.`
-          : `Submitted ${prepared.length} question(s) to the Admin Review Queue.`
+          : `Submitted ${prepared.length} question(s) to the Admin Review Queue.`) +
+          (blockedCount > 0 ? ` (${blockedCount} duplicate draft(s) skipped.)` : "")
       );
     } catch (err: any) {
       setError(err?.message || "Batch save failed.");
@@ -347,7 +461,23 @@ export const QuestionGenerator: React.FC<QuestionGeneratorProps> = ({
     setTimeout(() => setNotice(""), 2000);
   };
 
-  const isDuplicateOfBank = (q: Question) => existingCourseStems.has(normalizeStem(q.question));
+  const duplicateDraftIds = useMemo(() => {
+    if (generated.length === 0 || existingCourseDedupInputs.length === 0) return new Set<string>();
+    const res = analyzeImportBatch(
+      generated.map((q, idx) => toDedupCandidate(q, idx + 1)),
+      existingCourseDedupInputs
+    );
+    const flagged = new Set<string>();
+    res.results.forEach((r, idx) => {
+      if (["exact", "near", "semantic", "template"].includes(r.classification)) {
+        flagged.add(generated[idx].id);
+      }
+    });
+    return flagged;
+  }, [generated, existingCourseDedupInputs]);
+
+  const isDuplicateOfBank = (q: Question) =>
+    existingCourseStems.has(normalizeStem(q.question)) || duplicateDraftIds.has(q.id);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">

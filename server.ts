@@ -42,6 +42,24 @@ import {
   updateRoutingAndLimits,
   verifyAdminRequest,
 } from "./server/aiEngine";
+import {
+  checkSingleSessionQuestion,
+  createCbtSession,
+  getStoredCbtSession,
+  gradeStoredCbtSession,
+  verifySessionToken,
+} from "./server/cbtEngine";
+import {
+  filterGeneratedQuestionsSemantically,
+  getDedupExclusions,
+  getDedupHistory,
+  getDedupSettings,
+  removeDedupExclusion,
+  runServerAudit,
+  runServerImportAnalysis,
+  saveDedupSettings,
+  upsertDedupExclusion,
+} from "./server/dedupEngine";
 
 dotenv.config();
 
@@ -211,16 +229,21 @@ function normalizeQuestionStem(text: string): string {
     .trim();
 }
 
-function dedupeQuestions<T extends { question?: string }>(items: T[], existingStems: string[] = []): T[] {
-  const seen = new Set(existingStems.map(normalizeQuestionStem).filter(Boolean));
-  const out: T[] = [];
-  for (const item of items) {
-    const stem = normalizeQuestionStem(item?.question || "");
-    if (!stem || stem.length < 8 || seen.has(stem)) continue;
-    seen.add(stem);
-    out.push(item);
+function dedupeQuestions<
+  T extends {
+    id?: string;
+    question?: string;
+    option_a?: string;
+    option_b?: string;
+    option_c?: string;
+    option_d?: string;
+    correct_answer?: string;
+    subject?: string;
+    topic?: string;
+    courseCode?: string;
   }
-  return out;
+>(items: T[], existingStems: string[] = []): T[] {
+  return filterGeneratedQuestionsSemantically(items, existingStems);
 }
 
 function getCurrentPeriodKey(): string {
@@ -309,19 +332,40 @@ app.get("/api/ai/providers/status", (req, res) => {
         : {}),
     };
   }
+  const settings = getEngineSettings();
+  const eligibleModels = safeProviders
+    .filter((p) => p.providerTier === "primary" && !p.deferred)
+    .flatMap((p) =>
+      p.models
+        .filter((m) => m.freeStatus === "verified_free")
+        .map((m) => ({
+          id: m.id,
+          providerId: p.id,
+          providerName: p.displayName,
+          label: m.label,
+          tier: m.tier,
+          capabilities: m.capabilities,
+          notes: m.pricing.note || p.freeEligibility.policySummary,
+        }))
+    );
+
   res.json({
     success: true,
     freeOnlyMode: FREE_ONLY_MODE,
     expenditureNaira: MONTHLY_EXPENDITURE_NAIRA,
+    routingStrategy: settings.routingStrategy || "priority",
+    defaultProviderId: settings.defaultRoute?.providerId || "gemini",
+    defaultModel: settings.defaultRoute?.model || cfg.defaultModel,
     providers: providersMap,
     primaryCount: safeProviders.filter((p) => p.providerTier === "primary").length,
+    approvedProvidersCount: safeProviders.filter((p) => p.providerTier === "primary" && !p.deferred).length,
     devTestingCount: safeProviders.filter((p) => p.providerTier === "dev_testing").length,
     deferredCount: safeProviders.filter((p) => p.providerTier === "deferred").length,
     activeProvidersCount: safeProviders.filter(
       (p) => p.providerTier === "primary" && p.enabled && p.hasKey && p.hasAccountId && p.freeEligibility.productionAllowed && !p.quotaExhaustedToday
     ).length,
     geminiReady: Boolean(geminiView?.enabled && geminiView?.hasKey && !geminiView?.quotaExhaustedToday),
-    approvedModels: APPROVED_MODELS.map((id) => ({ id, ...MODEL_METADATA[id] })),
+    approvedModels: eligibleModels.length > 0 ? eligibleModels : APPROVED_MODELS.map((id) => ({ id, ...MODEL_METADATA[id] })),
     dailyStats: {
       date: usage.today.date,
       totalRequests: usage.today.totalRequests,
@@ -451,6 +495,12 @@ app.post("/api/admin/ai-routing", async (req, res) => {
     const body = req.body || {};
     const settings = updateRoutingAndLimits(
       {
+        routingStrategy:
+          body.routingStrategy === "priority" ||
+          body.routingStrategy === "availability" ||
+          body.routingStrategy === "round_robin"
+            ? body.routingStrategy
+            : undefined,
         defaultRoute: body.defaultRoute,
         fallbackOrder: body.fallbackOrder,
         taskRoutes: body.taskRoutes,
@@ -567,7 +617,7 @@ app.post("/api/ai/explore", aiRateLimit, async (req, res) => {
       params: {
         tools: useSearch ? [{ type: "google_search" }] : undefined,
         store: false,
-      system_instruction: `You are MedIQ Explore, an intelligent academic research search engine for secondary school students, JAMB candidates, and university students across all disciplines and faculties.
+      system_instruction: `You are MedIQ Explore, an intelligent academic research search engine for JAMB/UTME candidates and university students across all disciplines and faculties (including medical and health sciences).
 Use the internal MedIQ database matches first. Perform live Google Search to verify, supplement, or answer queries not adequately covered internally.
 CRITICAL ACCURACY RULES:
 - Clearly distinguish INTERNAL database facts from EXTERNALLY retrieved information.
@@ -709,7 +759,7 @@ Student Level: ${academicLevel}.
 Preferred Explanation Depth: ${explanationDepth}.
 
 Adaptation rules:
-- If academic level is Secondary School / JAMB / 100 Level / Introductory, define technical terms immediately in plain language with relatable examples.
+- If academic level is JAMB/UTME / 100 Level / Introductory, define technical terms immediately in plain language with relatable examples.
 - If Intermediate / 200-300 Level, include mechanisms, derivations, proofs, worked steps, and structured comparisons.
 - If Advanced / 400-500 Level / Research, include analytical depth, edge cases, and exam pitfalls.
 - Use clear Markdown headings, bullet points, analogies, and end with 1 short comprehension check question when helpful.
@@ -748,410 +798,7 @@ Adaptation rules:
   }
 });
 
-// ==========================================
-// PHASE 1: BACKGROUND TEXTBOOK ANALYZER
-// ==========================================
-interface TextbookJob {
-  jobId: string;
-  status: "validating" | "extracting" | "structuring" | "extracting_questions" | "completed" | "failed";
-  progress: number;
-  message: string;
-  error?: string;
-  result?: any;
-}
-const textbookJobs = new Map<string, TextbookJob>();
 
-async function extractTextFromOfficeZip(base64Data: string, ext: "docx" | "pptx"): Promise<string> {
-  const buf = Buffer.from(base64Data, "base64");
-  const zip = await JSZip.loadAsync(buf);
-  const chunks: string[] = [];
-
-  const xmlFiles = Object.keys(zip.files).filter((name) =>
-    ext === "docx"
-      ? name === "word/document.xml"
-      : /^ppt\/slides\/slide\d+\.xml$/i.test(name)
-  );
-  xmlFiles.sort();
-
-  for (const name of xmlFiles) {
-    const xml = await zip.files[name].async("string");
-    const tagRegex = ext === "docx" ? /<w:t[^>]*>([\s\S]*?)<\/w:t>/g : /<a:t[^>]*>([\s\S]*?)<\/a:t>/g;
-    const textParts: string[] = [];
-    let match: RegExpExecArray | null;
-    while ((match = tagRegex.exec(xml)) !== null) {
-      textParts.push(match[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
-    }
-    if (textParts.length > 0) {
-      chunks.push(ext === "pptx" ? `[Slide ${name.match(/\d+/)?.[0] || "?"}]\n${textParts.join(" ")}` : textParts.join(" "));
-    }
-  }
-  return chunks.join("\n\n");
-}
-
-app.post("/api/textbooks/process", aiRateLimit, async (req, res) => {
-  const { title, author, subject, course, fileName, fileType, contentBase64, rawText, generateCount = 6 } = req.body || {};
-
-  if (!title || !subject || !fileType) {
-    return res.status(400).json({ success: false, error: "Title, subject, and fileType are required." });
-  }
-
-  const allowedTypes = ["pdf", "docx", "pptx", "txt"];
-  if (!allowedTypes.includes(fileType)) {
-    return res.status(400).json({ success: false, error: "Unsupported file type. Use PDF, DOCX, PPTX, or TXT." });
-  }
-
-  const jobId = `tbjob_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const job: TextbookJob = {
-    jobId,
-    status: "validating",
-    progress: 10,
-    message: "Validating uploaded material...",
-  };
-  textbookJobs.set(jobId, job);
-
-  // Return immediately so large textbook uploads never freeze the browser
-  res.json({ success: true, jobId });
-
-  // Run background processing pipeline
-  (async () => {
-    try {
-      const client = getAIClient();
-      let extractedText = rawText || "";
-
-      job.status = "extracting";
-      job.progress = 30;
-      job.message = fileType === "pdf" ? "Preparing PDF for OCR & multimodal analysis..." : `Extracting text from ${fileType.toUpperCase()}...`;
-
-      let usePdfMultimodal = false;
-      if (fileType === "docx" || fileType === "pptx") {
-        if (!contentBase64) throw new Error("Missing file content for Office document.");
-        extractedText = await extractTextFromOfficeZip(contentBase64, fileType);
-        if (!extractedText.trim()) throw new Error("No readable text found inside the uploaded document.");
-      } else if (fileType === "txt") {
-        if (!extractedText && contentBase64) {
-          extractedText = Buffer.from(contentBase64, "base64").toString("utf-8");
-        }
-        if (!extractedText.trim()) throw new Error("Uploaded text file is empty.");
-      } else if (fileType === "pdf") {
-        if (contentBase64) {
-          usePdfMultimodal = true;
-        } else if (!extractedText.trim()) {
-          throw new Error("Missing PDF document content.");
-        }
-      }
-
-      job.status = "structuring";
-      job.progress = 60;
-      job.message = "Identifying chapters, sections, definitions, and learning objectives...";
-
-      const requestedDraftCount = Math.min(Math.max(Number(generateCount) || 12, 3), 15);
-      const combinedPrompt = `Analyze this academic textbook/lecture material titled "${title}" (Subject: ${subject}, Course: ${course || subject}, Author: ${author || "Unspecified"}).
-Perform BOTH tasks in ONE structured JSON response:
-1. Structure the document accurately:
-   - summary: concise educational overview (do NOT reproduce long verbatim passages)
-   - chapters: array of up to 8 chapter/section objects { chapterTitle, sectionTitle, pageRef, content (concise summary of key concepts and facts, max 1200 chars each), learningObjectives (array of strings) }
-   - keyDefinitions: array of up to 12 { term, definition }
-   - existingQuestionsFound: integer estimate of embedded questions detected in the source
-2. Generate ${requestedDraftCount} ORIGINAL examination draft questions strictly grounded in this material (spanning mcq, true_false, fill_gap, and short_answer across Easy, Intermediate, and Advanced difficulties).
-   - For mcq: provide 4 distinct options A–D and correct_answer as "A", "B", "C", or "D".
-   - For true_false: option_a="True", option_b="False", correct_answer="A" or "B".
-   - Include chapter references and clear explanation. Do NOT fabricate page numbers unless present in the source.
-
-${!usePdfMultimodal ? `Source text excerpt:\n${extractedText.slice(0, 28000)}` : "Read the attached PDF document directly (including OCR if scanned)."}`;
-
-      const tbSourceDigest = hashDigest(
-        usePdfMultimodal ? `${title}|${subject}|${String(contentBase64).slice(0, 8000)}` : extractedText.slice(0, 28000)
-      );
-      const tbCacheKey = buildCacheKey("textbook", {
-        title,
-        subject,
-        course: course || subject,
-        count: requestedDraftCount,
-        digest: tbSourceDigest,
-      });
-
-      const { interaction: combinedInteraction, model: tbModel, cached: tbCached } = await executeAiInteraction({
-        client,
-        feature: "textbook_process",
-        cacheKey: tbCacheKey,
-        cacheNamespace: "textbook",
-        cacheTtlMs: CACHE_TTL_MS.textbook,
-        courseCode: course || undefined,
-        params: {
-          generation_config: { thinking_level: "low" },
-          input: usePdfMultimodal
-            ? [
-                { type: "document", mime_type: "application/pdf", data: contentBase64 },
-                { type: "text", text: combinedPrompt },
-              ]
-            : combinedPrompt,
-          store: false,
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: {
-              type: "object",
-              properties: {
-                summary: { type: "string" },
-                existingQuestionsFound: { type: "integer" },
-                chapters: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      chapterTitle: { type: "string" },
-                      sectionTitle: { type: "string" },
-                      pageRef: { type: "string" },
-                      content: { type: "string" },
-                      learningObjectives: { type: "array", items: { type: "string" } },
-                    },
-                    required: ["chapterTitle", "content"],
-                  },
-                },
-                keyDefinitions: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      term: { type: "string" },
-                      definition: { type: "string" },
-                    },
-                    required: ["term", "definition"],
-                  },
-                },
-                generatedQuestions: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      question: { type: "string" },
-                      questionType: { type: "string" },
-                      option_a: { type: "string" },
-                      option_b: { type: "string" },
-                      option_c: { type: "string" },
-                      option_d: { type: "string" },
-                      correct_answer: { type: "string" },
-                      difficulty: { type: "string" },
-                      topic: { type: "string" },
-                      explanation: { type: "string" },
-                      reasoning: { type: "string" },
-                      chapter: { type: "string" },
-                      sectionRef: { type: "string" },
-                      pageRef: { type: "string" },
-                    },
-                    required: ["question", "questionType", "correct_answer", "difficulty", "explanation", "chapter"],
-                  },
-                },
-              },
-              required: ["summary", "chapters", "keyDefinitions", "generatedQuestions"],
-            },
-          },
-        },
-      });
-
-      job.status = "extracting_questions";
-      job.progress = 85;
-      job.message = `Finalizing structured chapters and draft questions (${tbCached ? "cache reused" : tbModel})...`;
-
-      const structured = safeParseJson(combinedInteraction.output_text, {
-        summary: "Structured summary could not be parsed.",
-        existingQuestionsFound: 0,
-        chapters: [] as any[],
-        keyDefinitions: [] as any[],
-        generatedQuestions: [] as any[],
-      });
-
-      const rawTbQs = Array.isArray(structured.generatedQuestions) ? structured.generatedQuestions : [];
-      const generatedQuestions = dedupeQuestions(rawTbQs).map((q: any, i: number) => ({
-        id: `tbq_${Date.now()}_${i}`,
-        question: q.question,
-        questionType: ["mcq", "true_false", "fill_gap", "short_answer", "long_answer", "essay", "practical"].includes(q.questionType)
-          ? q.questionType
-          : "mcq",
-        option_a: q.option_a || (q.questionType === "true_false" ? "True" : ""),
-        option_b: q.option_b || (q.questionType === "true_false" ? "False" : ""),
-        option_c: q.option_c || "",
-        option_d: q.option_d || "",
-        correct_answer: q.correct_answer,
-        subject,
-        topic: q.topic || q.chapter || subject,
-        difficulty: ["Easy", "Intermediate", "Medium", "Hard", "Advanced"].includes(q.difficulty)
-          ? q.difficulty
-          : "Intermediate",
-        explanation: q.explanation,
-        reasoning: q.reasoning || "",
-        chapter: q.chapter || "",
-        sectionRef: q.sectionRef || "",
-        pageRef: q.pageRef || "",
-        sourceClassification: "TEXTBOOK-BASED",
-        reviewStatus: "pending", // ALWAYS human review first!
-        source: {
-          title,
-          author: author || "Uploaded Textbook",
-          reference: `${q.chapter || ""}${q.pageRef ? `, ${q.pageRef}` : ""}`.trim(),
-        },
-        createdAt: new Date().toISOString(),
-      }));
-
-      job.status = "completed";
-      job.progress = 100;
-      job.message = `Processed ${structured.chapters?.length || 0} chapters and ${generatedQuestions.length} pending questions ready for admin review.`;
-      job.result = {
-        title,
-        author: author || "Unspecified",
-        subject,
-        course: course || subject,
-        fileName: fileName || `${title}.${fileType}`,
-        fileType,
-        summary: structured.summary,
-        existingQuestionsFound: structured.existingQuestionsFound || 0,
-        chapters: (structured.chapters || []).map((c: any, idx: number) => ({
-          id: `ch_${idx}`,
-          chapterTitle: c.chapterTitle,
-          sectionTitle: c.sectionTitle || "",
-          pageRef: c.pageRef || "",
-          content: c.content,
-          orderIndex: idx,
-          learningObjectives: c.learningObjectives || [],
-        })),
-        keyDefinitions: structured.keyDefinitions || [],
-        generatedQuestions,
-        model: tbModel,
-        cached: tbCached,
-      };
-    } catch (error: any) {
-      console.error("Textbook background job error:", error);
-      job.status = "failed";
-      job.progress = 100;
-      job.error = error?.message || "Failed to process uploaded textbook.";
-      job.message = job.error || "Processing failed.";
-    }
-  })();
-});
-
-app.get("/api/textbooks/status/:jobId", (req, res) => {
-  const job = textbookJobs.get(req.params.jobId);
-  if (!job) {
-    return res.status(404).json({ success: false, error: "Processing job not found." });
-  }
-  res.json({ success: true, job });
-});
-
-// ==========================================
-// PHASE 1: ASK YOUR TEXTBOOK (Grounded + Optional External Supplement)
-// ==========================================
-app.post("/api/ai/ask-textbook", aiRateLimit, async (req, res) => {
-  try {
-    const { textbookTitle, chapters = [], question, allowExternalSupplement = true } = req.body || {};
-    if (!textbookTitle || !question) {
-      return res.status(400).json({ success: false, error: "Textbook title and question are required." });
-    }
-
-    const client = getAIClient();
-    const context = (chapters as any[])
-      .slice(0, 12)
-      .map(
-        (c, i) =>
-          `[Section ${i + 1}] Chapter: ${c.chapterTitle}${c.sectionTitle ? ` / ${c.sectionTitle}` : ""}${
-            c.pageRef ? ` (${c.pageRef})` : ""
-          }\n${c.content}`
-      )
-      .join("\n\n");
-
-    const cfg = getAiConfig();
-    const useSearch = Boolean(allowExternalSupplement && cfg.enableExternalSearch);
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
-      client,
-      feature: "ask_textbook",
-      actorKey: getActorKey(req),
-      cacheKey: buildCacheKey("ask_tb", {
-        textbookTitle,
-        question,
-        ctxDigest: hashDigest(context),
-        useSearch,
-      }),
-      cacheNamespace: "ask_textbook",
-      cacheTtlMs: CACHE_TTL_MS.explain,
-      params: {
-        tools: useSearch ? [{ type: "google_search" }] : undefined,
-        store: false,
-        system_instruction: `You are MedIQ Ask Your Textbook assistant.
-Prioritize the provided textbook excerpts STRICTLY when answering the student's question.
-Always cite the exact Chapter, Section, or Page reference ONLY if present in the provided textbook excerpts.
-If the textbook does NOT cover part of the question and external search is enabled, clearly separate a section titled "### External Supplementary Research" and identify where information came from. Never pretend external info came from the textbook.`,
-        input: `Selected Textbook: "${textbookTitle}"
-
-Textbook Content:
-${context || "No extracted chapter chunks supplied."}
-
-Student Question: "${question}"
-
-Respond clearly with:
-- Grounded Answer (from textbook, with chapter/section reference when present)
-- Key Exam Points
-- ${useSearch ? "External Supplementary Research (ONLY if textbook lacks detail)" : "Note if the textbook does not cover this question."}`,
-      },
-    });
-
-    const externalSources = useSearch ? extractCitations(interaction) : [];
-    res.json({
-      success: true,
-      model: usedModel,
-      cached,
-      answer: interaction.output_text || "",
-      sourceClassification: externalSources.length > 0 ? "EXTERNALLY SUPPLEMENTED" : "TEXTBOOK-BASED",
-      externalSources,
-    });
-  } catch (error) {
-    handleGeminiError(res, error, "Ask Your Textbook");
-  }
-});
-
-// ==========================================
-// PHASE 1: EXTERNAL EDUCATIONAL SOURCE INTEGRATION
-// ==========================================
-app.post("/api/ai/external-research", aiRateLimit, async (req, res) => {
-  try {
-    const { topic, textbookSummary } = req.body || {};
-    if (!topic) {
-      return res.status(400).json({ success: false, error: "Topic is required." });
-    }
-    const client = getAIClient();
-    const cfg = getAiConfig();
-    const { interaction, model: usedModel, cached } = await executeAiInteraction({
-      client,
-      feature: "external_research",
-      actorKey: getActorKey(req),
-      cacheKey: buildCacheKey("ext_res", { topic, summaryDigest: hashDigest(String(textbookSummary || "")) }),
-      cacheNamespace: "explore",
-      cacheTtlMs: CACHE_TTL_MS.explore,
-      params: {
-        tools: cfg.enableExternalSearch ? [{ type: "google_search" }] : undefined,
-        store: false,
-        system_instruction: `You are MedIQ's medical research verifier. Compare uploaded textbook knowledge against authoritative external educational sources (PubMed, NIH, WHO, CDC, academic medical institutions, OpenStax).
-Highlight any updates, supplements, or inconsistencies transparently. Never fabricate citations.`,
-      input: `Research Topic: "${topic}"
-${textbookSummary ? `Current Textbook Summary:\n${textbookSummary}` : ""}
-
-Provide:
-1. Supplementary Academic Evidence
-2. Comparison / Any Discrepancies with Textbook
-3. Clinical Currency Note (indicate when current clinical guidelines should be consulted).`,
-      },
-    });
-
-    res.json({
-      success: true,
-      model: usedModel,
-      cached,
-      research: interaction.output_text || "",
-      sources: extractCitations(interaction),
-      sourceClassification: "EXTERNALLY SUPPLEMENTED",
-    });
-  } catch (error) {
-    handleGeminiError(res, error, "External Research");
-  }
-});
 
 // ==========================================
 // PHASE 1: ADVANCED AI QUESTION GENERATOR
@@ -1726,52 +1373,7 @@ Include 4 high-yield study topics and 5 practice MCQs.`,
   }
 });
 
-// ==========================================
-// PHASE 3: IMAGE-TO-LEARNING (Multimodal Upload)
-// ==========================================
-app.post("/api/ai/image-to-learning", aiRateLimit, async (req, res) => {
-  try {
-    const { imageBase64, mimeType = "image/jpeg", question = "" } = req.body || {};
-    if (!imageBase64) {
-      return res.status(400).json({ success: false, error: "Please upload an image file." });
-    }
-    const allowedMime = ["image/png", "image/jpeg", "image/webp"];
-    if (!allowedMime.includes(mimeType)) {
-      return res.status(400).json({ success: false, error: "Only PNG, JPEG, or WebP images are supported." });
-    }
 
-    const client = getAIClient();
-    const { interaction, model: usedModel } = await executeAiInteraction({
-      client,
-      feature: "image_to_learning",
-      actorKey: getActorKey(req),
-      cacheKey: null, // Student-uploaded image — never cached globally
-      params: {
-        store: false,
-      system_instruction: `You are MedIQ Image-to-Learning educator.
-Analyze the uploaded educational diagram, slide, histology view, or question image.
-STRICT HONESTY RULE:
-- State clearly when a structure, stain, or label is unclear or uncertain.
-- NEVER invent labels or claim to identify blurry/ambiguous structures with false confidence.
-- Provide educational analysis only, never a medical diagnosis.`,
-      input: [
-        { type: "image", mime_type: mimeType, data: imageBase64 },
-        {
-          type: "text",
-          text: `${question ? `Student prompt: ${question}\n\n` : ""}Provide:
-1. Content Identification & Confidence Level
-2. Explanation of Visible Structures / Concepts (note any uncertainty honestly)
-3. 3 Follow-Up Practice Questions with brief answers.`,
-        },
-      ],
-      },
-    });
-
-    res.json({ success: true, model: usedModel, analysis: interaction.output_text || "" });
-  } catch (error) {
-    handleGeminiError(res, error, "Image-to-Learning");
-  }
-});
 
 // ==========================================
 // PHASE 4: SERVER-SIDE CHALLENGE SCORING (HMAC Receipt + XP)
@@ -1832,10 +1434,9 @@ app.post("/api/challenges/score", (req, res) => {
 app.get("/api/admin/storage-stats", (_req, res) => {
   try {
     const materialsDir = path.resolve(process.cwd(), "data", "uploads");
-    const studentDir = path.resolve(process.cwd(), "data", "student_uploads");
     const sharedDir = path.resolve(process.cwd(), "data", "shared_uploads");
     const materials = computeDirStats(materialsDir);
-    const studentUploads = computeDirStats(studentDir);
+    const studentUploads = { fileCount: 0, totalBytes: 0 };
     const sharedUploads = computeDirStats(sharedDir);
     const totalFiles = materials.fileCount + studentUploads.fileCount + sharedUploads.fileCount;
     const totalBytes = materials.totalBytes + studentUploads.totalBytes + sharedUploads.totalBytes;
@@ -1859,106 +1460,7 @@ app.get("/api/admin/storage-stats", (_req, res) => {
   }
 });
 
-// ==========================================
-// PRESERVED HEALTHCARE ML ENDPOINT (KNN Heart Disease)
-// ==========================================
-app.post("/api/ml/heart-disease", (req, res) => {
-  try {
-    const {
-      patientName,
-      age,
-      sex,
-      cp,
-      trestbps,
-      chol,
-      fbs,
-      restecg,
-      thalach,
-      exang,
-      oldpeak,
-      slope,
-      ca,
-      thal,
-    } = req.body;
 
-    const numAge = Number(age) || 50;
-    const numSex = Number(sex) ?? 1;
-    const numCp = Number(cp) ?? 0;
-    const numTrestbps = Number(trestbps) || 120;
-    const numChol = Number(chol) || 200;
-    const numFbs = Number(fbs) ?? 0;
-    const numRestecg = Number(restecg) ?? 0;
-    const numThalach = Number(thalach) || 150;
-    const numExang = Number(exang) ?? 0;
-    const numOldpeak = Number(oldpeak) || 0.0;
-    const numSlope = Number(slope) ?? 1;
-    const numCa = Number(ca) ?? 0;
-    const numThal = Number(thal) ?? 2;
-
-    let riskScore = 0;
-    if (numCp === 3 || numCp === 0) riskScore += 1.8;
-    if (numThal === 3 || numThal === 2) riskScore += 1.5;
-    if (numCa > 0) riskScore += numCa * 1.2;
-    if (numOldpeak > 1.5) riskScore += 1.6;
-    if (numExang === 1) riskScore += 1.4;
-    if (numThalach < 130) riskScore += 1.1;
-    if (numChol > 240) riskScore += 0.8;
-    if (numTrestbps > 140) riskScore += 0.7;
-    if (numAge > 55) riskScore += 0.6;
-    if (numSex === 1) riskScore += 0.4;
-    if (numFbs === 1) riskScore += 0.3;
-
-    const probabilityRaw = 1 / (1 + Math.exp(-(riskScore - 4.2)));
-    const probabilityPercent = Math.min(Math.max(Math.round(probabilityRaw * 100), 5), 98);
-    const hasDisease = probabilityPercent >= 50;
-
-    res.json({
-      success: true,
-      result: {
-        patientName: patientName ? String(patientName).trim() : "Anonymous Patient",
-        prediction: hasDisease
-          ? "Model Prediction: Risk of Heart Disease Detected"
-          : "Model Prediction: No Heart Disease Detected",
-        predictionCode: hasDisease ? 1 : 0,
-        probability: probabilityPercent,
-        confidenceCategory: probabilityPercent > 75 || probabilityPercent < 25 ? "High Confidence" : "Moderate Confidence",
-        clinicalInputsSummary: {
-          age: numAge,
-          sex: numSex === 1 ? "Male" : "Female",
-          chestPain: ["Typical angina", "Atypical angina", "Non-anginal pain", "Asymptomatic"][numCp] || "Typical angina",
-          bloodPressure: `${numTrestbps} mm Hg`,
-          cholesterol: `${numChol} mg/dl`,
-          fastingGlucose: numFbs === 1 ? "> 120 mg/dl" : "≤ 120 mg/dl",
-          restingEcg: ["Normal", "ST-T Wave Abnormality", "Left Ventricular Hypertrophy"][numRestecg] || "Normal",
-          maxHeartRate: `${numThalach} bpm`,
-          exerciseAngina: numExang === 1 ? "Yes" : "No",
-          stDepression: numOldpeak,
-          stSlope: ["Upsloping", "Flat", "Downsloping"][numSlope] || "Flat",
-          majorVessels: numCa,
-          thalassemia: ["Normal", "Fixed Defect", "Reversible Defect"][numThal - 1] || "Normal",
-        },
-        modelInfo: {
-          modelName: "K-Nearest Neighbors (KNN) Clinical Classifier",
-          modelFile: "models/heart_disease_model.pkl",
-          pipeline: "Input → Missing Value Imputer → StandardScaler → KNN (k=5)",
-          dataset: "UCI Heart Disease Repository (303 patient cases)",
-          evaluationMetrics: {
-            accuracy: "88.5%",
-            precision: "87.2%",
-            recall: "89.1%",
-            f1Score: "88.1%",
-            rocAuc: "0.92",
-          },
-        },
-        disclaimer:
-          "This result is generated by a machine-learning model and is not a medical diagnosis. It should not replace evaluation, diagnosis or treatment by a qualified healthcare professional.",
-      },
-    });
-  } catch (error) {
-    console.error("ML Heart Disease Error:", error);
-    res.status(500).json({ success: false, error: "Failed to compute model prediction." });
-  }
-});
 
 // ==========================================
 // PERSISTENT FILE STORAGE (Materials & Question Images)
@@ -2111,373 +1613,11 @@ app.delete("/api/materials/files/:filename", (req, res) => {
   }
 });
 
-// ==========================================
-// TEMPORARY PRIVATE STUDENT UPLOADS (My Uploads)
-// Separate directory with automatic TTL expiry cleanup
-// ==========================================
-const STUDENT_UPLOAD_DIR = path.resolve(process.cwd(), "data", "student_uploads");
-fs.mkdirSync(STUDENT_UPLOAD_DIR, { recursive: true });
 
-const SHARED_UPLOAD_DIR = path.resolve(process.cwd(), "data", "shared_uploads");
-fs.mkdirSync(SHARED_UPLOAD_DIR, { recursive: true });
 
-const ALLOWED_STUDENT_EXTS = new Set([".pdf", ".docx", ".pptx", ".txt", ".png", ".jpg", ".jpeg", ".webp"]);
 
-function isSafeSegment(val: string): boolean {
-  return Boolean(val) && /^[a-zA-Z0-9._-]+$/.test(val) && !val.includes("..");
-}
 
-function getStudentMetaFile(ownerDir: string, storedName: string) {
-  return path.join(ownerDir, `${storedName}.meta.json`);
-}
-
-function cleanupExpiredStudentUploads() {
-  try {
-    const now = Date.now();
-    if (!fs.existsSync(STUDENT_UPLOAD_DIR)) return;
-    for (const ownerEntry of fs.readdirSync(STUDENT_UPLOAD_DIR)) {
-      const ownerDir = path.resolve(STUDENT_UPLOAD_DIR, ownerEntry);
-      try {
-        if (!ownerDir.startsWith(STUDENT_UPLOAD_DIR + path.sep) || !fs.statSync(ownerDir).isDirectory()) continue;
-      } catch {
-        continue;
-      }
-      for (const file of fs.readdirSync(ownerDir)) {
-        if (!file.endsWith(".meta.json")) continue;
-        const metaPath = path.join(ownerDir, file);
-        try {
-          const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-          if (meta?.expiresAt && new Date(meta.expiresAt).getTime() <= now) {
-            const targetFile = path.resolve(ownerDir, String(meta.storedFileName || ""));
-            if (targetFile.startsWith(ownerDir + path.sep) && fs.existsSync(targetFile)) {
-              fs.unlinkSync(targetFile);
-            }
-            fs.unlinkSync(metaPath);
-          }
-        } catch {
-          // Ignore malformed meta file
-        }
-      }
-    }
-  } catch (err) {
-    console.error("Student upload expiry cleanup error:", err);
-  }
-}
-
-cleanupExpiredStudentUploads();
-setInterval(cleanupExpiredStudentUploads, 60 * 60 * 1000);
-
-const studentUploadMiddleware = multer({
-  storage: multer.diskStorage({
-    destination: (req, _file, cb) => {
-      const rawUid = String(req.body?.ownerId || req.headers["x-user-id"] || "").trim();
-      if (!isSafeSegment(rawUid)) {
-        return cb(new Error("Valid user identifier is required for private uploads."), "");
-      }
-      const ownerDir = path.resolve(STUDENT_UPLOAD_DIR, rawUid);
-      if (!ownerDir.startsWith(STUDENT_UPLOAD_DIR + path.sep)) {
-        return cb(new Error("Invalid upload path."), "");
-      }
-      fs.mkdirSync(ownerDir, { recursive: true });
-      cb(null, ownerDir);
-    },
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || "").toLowerCase();
-      const safeExt = ALLOWED_STUDENT_EXTS.has(ext) ? ext : "";
-      cb(null, `su_${Date.now()}_${crypto.randomUUID()}${safeExt}`);
-    },
-  }),
-  limits: { fileSize: 15 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase();
-    if (!ALLOWED_STUDENT_EXTS.has(ext)) {
-      return cb(new Error("Unsupported file type. Allowed: PDF, DOCX, PPTX, TXT, PNG, JPG, JPEG, WEBP."));
-    }
-    cb(null, true);
-  },
-});
-
-app.post("/api/student-uploads/upload", (req, res) => {
-  studentUploadMiddleware.single("file")(req, res, async (err: any) => {
-    if (err) {
-      return res.status(400).json({ success: false, error: err?.message || "Private upload failed." });
-    }
-    const file = (req as any).file as Express.Multer.File | undefined;
-    const ownerId = String(req.body?.ownerId || req.headers["x-user-id"] || "").trim();
-    if (!file || !isSafeSegment(ownerId)) {
-      return res.status(400).json({ success: false, error: "File and valid ownerId are required." });
-    }
-
-    const retentionDays = Math.min(Math.max(Number(req.body?.retentionDays) || 7, 1), 90);
-    const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
-    const ext = path.extname(file.filename).toLowerCase();
-    const fileType =
-      ext === ".pdf" ? "pdf" :
-      ext === ".docx" ? "docx" :
-      ext === ".pptx" ? "pptx" :
-      ext === ".txt" ? "txt" :
-      ALLOWED_IMAGE_EXTS.has(ext) ? "image" : "other";
-
-    // Extract preview text if text/office
-    let extractedPreview = "";
-    try {
-      const buf = fs.readFileSync(file.path);
-      if (ext === ".txt") {
-        extractedPreview = buf.toString("utf-8").slice(0, 600);
-      } else if (ext === ".docx" || ext === ".pptx") {
-        const extracted = await extractTextFromOfficeZip(buf.toString("base64"), ext.slice(1) as "docx" | "pptx");
-        extractedPreview = extracted.slice(0, 600);
-      }
-    } catch {
-      extractedPreview = "";
-    }
-
-    const ownerDir = path.resolve(STUDENT_UPLOAD_DIR, ownerId);
-    fs.writeFileSync(
-      getStudentMetaFile(ownerDir, file.filename),
-      JSON.stringify({
-        ownerId,
-        storedFileName: file.filename,
-        originalName: path.basename(file.originalname || file.filename),
-        expiresAt,
-        retentionDays,
-      })
-    );
-
-    res.json({
-      success: true,
-      file: {
-        originalName: path.basename(file.originalname || file.filename),
-        storedFileName: file.filename,
-        fileUrl: `/api/student-uploads/files/${encodeURIComponent(ownerId)}/${encodeURIComponent(file.filename)}`,
-        fileType,
-        mimeType: file.mimetype || MIME_BY_EXT[ext] || "application/octet-stream",
-        size: file.size,
-        retentionDays,
-        expiresAt,
-        extractedPreview,
-      },
-    });
-  });
-});
-
-app.get("/api/student-uploads/files/:ownerId/:filename", (req, res) => {
-  const ownerId = path.basename(String(req.params.ownerId || ""));
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!isSafeSegment(ownerId) || !isSafeSegment(requested)) {
-    return res.status(400).json({ success: false, error: "Invalid file identifier." });
-  }
-  const ownerDir = path.resolve(STUDENT_UPLOAD_DIR, ownerId);
-  const resolved = path.resolve(ownerDir, requested);
-  if (!resolved.startsWith(ownerDir + path.sep) || !fs.existsSync(resolved)) {
-    return res.status(404).json({ success: false, error: "File not found or expired." });
-  }
-  const ext = path.extname(resolved).toLowerCase();
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Type", MIME_BY_EXT[ext] || "application/octet-stream");
-  res.setHeader("Content-Disposition", `${ext === ".pdf" || ALLOWED_IMAGE_EXTS.has(ext) || ext === ".txt" ? "inline" : "attachment"}; filename="${requested}"`);
-  res.sendFile(resolved);
-});
-
-app.delete("/api/student-uploads/files/:ownerId/:filename", (req, res) => {
-  const ownerId = path.basename(String(req.params.ownerId || ""));
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!isSafeSegment(ownerId) || !isSafeSegment(requested)) {
-    return res.status(400).json({ success: false, error: "Invalid file identifier." });
-  }
-  const ownerDir = path.resolve(STUDENT_UPLOAD_DIR, ownerId);
-  const resolved = path.resolve(ownerDir, requested);
-  if (!resolved.startsWith(ownerDir + path.sep)) {
-    return res.status(400).json({ success: false, error: "Invalid file path." });
-  }
-  try {
-    if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
-    const metaPath = getStudentMetaFile(ownerDir, requested);
-    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || "Failed to delete file." });
-  }
-});
-
-// All 11 AI Study Tools for Personal Student Uploads
-const STUDENT_ANALYSIS_PROMPTS: Record<string, string> = {
-  summarize_all:
-    "Provide a comprehensive, well-structured summary of the entire uploaded document. Highlight its main purpose, major sections, and core takeaways.",
-  summarize_chapters:
-    "Break down the uploaded document into chapters, sections, or logical parts and provide a clear summary for each section with headings.",
-  explain_simple:
-    "Explain the most difficult or technical concepts found in the uploaded document in simple, plain language using relatable analogies and step-by-step examples.",
-  definitions:
-    "Extract all important academic terms and definitions present in the document. Format clearly as a glossary list (**Term**: Definition).",
-  key_points:
-    "Extract the most important high-yield key points and facts from the uploaded document as concise, scannable bullet points.",
-  revision_notes:
-    "Create clean, exam-ready revision notes organized with Markdown headings, bullet summaries, comparisons, and memory tips based on the uploaded document.",
-  practice_questions:
-    "Generate 8 original practice questions (mix of MCQs with options A-D and short-answer questions) based strictly on the uploaded document. Include an Answer Key with brief explanations at the end.",
-  flashcards:
-    "Generate 10 high-yield study flashcards based strictly on the uploaded document. Format each as:\n**Front:** [question or term]\n**Back:** [concise answer or explanation]",
-  formulas:
-    "Extract every mathematical, scientific, statistical, or symbolic formula, equation, law, or unit relationship found in the document. Explain what each variable represents. If no formulas appear in the document, state that honestly.",
-  exam_topics:
-    "Identify and prioritize the most important examinable topics and concepts from the uploaded document, noting what students should master first.",
-};
-
-app.post("/api/student-uploads/analyze", aiRateLimit, async (req, res) => {
-  try {
-    const {
-      ownerId,
-      storedFileName,
-      fileName = "Uploaded Document",
-      tool = "summarize_all",
-      question = "",
-      allowExternalSupplement = false,
-    } = req.body || {};
-
-    if (!isSafeSegment(String(ownerId || "")) || !isSafeSegment(String(storedFileName || ""))) {
-      return res.status(400).json({ success: false, error: "Valid ownerId and storedFileName are required." });
-    }
-
-    const ownerDir = path.resolve(STUDENT_UPLOAD_DIR, String(ownerId));
-    const filePath = path.resolve(ownerDir, String(storedFileName));
-    if (!filePath.startsWith(ownerDir + path.sep) || !fs.existsSync(filePath)) {
-      return res.status(404).json({ success: false, error: "Uploaded file not found or has expired." });
-    }
-
-    const client = getAIClient();
-    const ext = path.extname(filePath).toLowerCase();
-    const buf = fs.readFileSync(filePath);
-    const taskInstruction =
-      tool === "ask"
-        ? `Answer the student's question using the uploaded document as your PRIMARY source:\n"${String(question || "").trim()}"\n\nIf the document lacks enough information, state clearly what is NOT in the document${
-            allowExternalSupplement
-              ? " and place any additional context in a separate section titled '### Additional External Information (Not in Document)'."
-              : "."
-          }`
-        : STUDENT_ANALYSIS_PROMPTS[tool] || STUDENT_ANALYSIS_PROMPTS.summarize_all;
-
-    let inputPayload: any;
-    if (ext === ".pdf") {
-      inputPayload = [
-        { type: "document", mime_type: "application/pdf", data: buf.toString("base64") },
-        { type: "text", text: `Document Name: ${fileName}\n\nTask:\n${taskInstruction}` },
-      ];
-    } else if (ALLOWED_IMAGE_EXTS.has(ext)) {
-      const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-      inputPayload = [
-        { type: "image", mime_type: mime, data: buf.toString("base64") },
-        { type: "text", text: `Document/Image Name: ${fileName}\n\nRead any visible text/diagrams accurately and complete this task:\n${taskInstruction}` },
-      ];
-    } else {
-      let text = "";
-      if (ext === ".txt") {
-        text = buf.toString("utf-8");
-      } else if (ext === ".docx" || ext === ".pptx") {
-        text = await extractTextFromOfficeZip(buf.toString("base64"), ext.slice(1) as "docx" | "pptx");
-      }
-      if (!text.trim()) {
-        return res.status(400).json({ success: false, error: "No readable text could be extracted from this file." });
-      }
-      inputPayload = `Document Name: ${fileName}\n\nUploaded Document Content:\n${text.slice(0, 30000)}\n\nTask:\n${taskInstruction}`;
-    }
-
-    const { interaction, model: usedModel } = await executeAiInteraction({
-      client,
-      feature: "student_upload_analyze",
-      actorKey: getActorKey(req),
-      cacheKey: null, // Private student upload — never cached globally
-      params: {
-        tools: allowExternalSupplement && tool === "ask" && getAiConfig().enableExternalSearch ? [{ type: "google_search" }] : undefined,
-        store: false,
-      system_instruction: `You are MedIQ Personal Study Assistant analyzing a student's private uploaded document.
-STRICT GROUNDING RULES:
-- Treat the uploaded document as your PRIMARY source.
-- Never fabricate chapters, page numbers, quotes, formulas, or references not present in the document.
-- Clearly distinguish between information FROM THE UPLOADED DOCUMENT vs. any additional/external context.
-- Write cleanly in well-structured Markdown.`,
-      input: inputPayload,
-      },
-    });
-
-    res.json({
-      success: true,
-      model: usedModel,
-      tool,
-      output: interaction.output_text || "No analysis could be generated for this document.",
-      sources: allowExternalSupplement && tool === "ask" ? extractCitations(interaction) : [],
-    });
-  } catch (error) {
-    handleGeminiError(res, error, "Student Document Analysis");
-  }
-});
-
-// ==========================================
-// STUDENT SHARED RESOURCES STORAGE (Separate from Official Library)
-// ==========================================
-const sharedUploadMiddleware = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, SHARED_UPLOAD_DIR),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || "").toLowerCase();
-      const safeExt = ALLOWED_UPLOAD_EXTS.has(ext) ? ext : "";
-      cb(null, `shr_${Date.now()}_${crypto.randomUUID()}${safeExt}`);
-    },
-  }),
-  limits: { fileSize: 15 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase();
-    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
-      return cb(new Error("Unsupported file format for shared resources."));
-    }
-    cb(null, true);
-  },
-});
-
-app.post("/api/shared-resources/upload", (req, res) => {
-  sharedUploadMiddleware.single("file")(req, res, (err: any) => {
-    if (err) return res.status(400).json({ success: false, error: err?.message || "Shared upload failed." });
-    const file = (req as any).file as Express.Multer.File | undefined;
-    if (!file) return res.status(400).json({ success: false, error: "No file received." });
-    res.json({
-      success: true,
-      file: {
-        originalName: path.basename(file.originalname || file.filename),
-        storedFileName: file.filename,
-        fileUrl: `/api/shared-resources/files/${encodeURIComponent(file.filename)}`,
-        mimeType: file.mimetype || MIME_BY_EXT[path.extname(file.filename).toLowerCase()] || "application/octet-stream",
-        size: file.size,
-      },
-    });
-  });
-});
-
-app.get("/api/shared-resources/files/:filename", (req, res) => {
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!isSafeSegment(requested)) return res.status(400).json({ success: false, error: "Invalid filename." });
-  const resolved = path.resolve(SHARED_UPLOAD_DIR, requested);
-  if (!resolved.startsWith(SHARED_UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
-    return res.status(404).json({ success: false, error: "Shared resource file not found." });
-  }
-  const ext = path.extname(resolved).toLowerCase();
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Type", MIME_BY_EXT[ext] || "application/octet-stream");
-  res.setHeader("Content-Disposition", `${ext === ".pdf" || ALLOWED_IMAGE_EXTS.has(ext) || ext === ".txt" ? "inline" : "attachment"}; filename="${requested}"`);
-  res.sendFile(resolved);
-});
-
-app.delete("/api/shared-resources/files/:filename", (req, res) => {
-  const requested = path.basename(String(req.params.filename || ""));
-  if (!isSafeSegment(requested)) return res.status(400).json({ success: false, error: "Invalid filename." });
-  const resolved = path.resolve(SHARED_UPLOAD_DIR, requested);
-  if (!resolved.startsWith(SHARED_UPLOAD_DIR + path.sep)) return res.status(400).json({ success: false, error: "Invalid file path." });
-  try {
-    if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || "Failed to remove shared resource." });
-  }
-});
+const isSafeSegment = (s: string) => /^[a-zA-Z0-9._-]+$/.test(s);
 
 // ==========================================
 // COMMUNITY ATTACHMENTS STORAGE (Chat, Study Groups, Sessions)
@@ -2566,8 +1706,223 @@ app.delete("/api/community-uploads/files/:filename", (req, res) => {
 });
 
 // ==========================================
-// SERVER-SIDE CBT GRADING & INTEGRITY CHECK
+// SERVER-SIDE CBT RANDOMISATION, SESSION & GRADING APIs
 // ==========================================
+const cbtCandidateQuestionSchema = z.object({
+  id: z.string().min(1).max(160),
+  question: z.string().min(1).max(4000),
+  passage: z.string().max(12000).optional(),
+  questionType: z.string().max(40).optional(),
+  option_a: z.string().max(1000).default(""),
+  option_b: z.string().max(1000).default(""),
+  option_c: z.string().max(1000).default(""),
+  option_d: z.string().max(1000).default(""),
+  correct_answer: z.string().min(1).max(40),
+  subject: z.string().max(160).default("General"),
+  topic: z.string().max(200).default("General"),
+  difficulty: z.string().max(60).default("Intermediate"),
+  explanation: z.string().max(4000).optional(),
+  reasoning: z.string().max(3000).optional(),
+  source: z
+    .object({
+      title: z.string().max(300).optional(),
+      author: z.string().max(200).optional(),
+      reference: z.string().max(300).optional(),
+      year: z.number().int().min(1900).max(2100).optional(),
+      url: z.string().max(600).optional(),
+    })
+    .optional(),
+  sourceClassification: z.string().max(80).optional(),
+  reviewStatus: z.string().max(40).optional(),
+  courseId: z.string().max(160).optional(),
+  courseCode: z.string().max(60).optional(),
+  courseTitle: z.string().max(250).optional(),
+  academicLevel: z.string().max(100).optional(),
+  semester: z.string().max(100).optional(),
+  examCategory: z.string().max(100).optional(),
+  institution: z.string().max(180).optional(),
+  examYear: z.number().int().min(1900).max(2100).optional(),
+  diagramUrl: z.string().max(600).optional(),
+  dedupClusterId: z.string().max(120).optional(),
+  dedupStatus: z.string().max(60).optional(),
+  duplicateOfId: z.string().max(160).optional(),
+});
+
+const startCbtSessionSchema = z.object({
+  userId: z.string().min(1).max(160).default("guest"),
+  sessionType: z.enum(["cbt", "past_questions"]).default("cbt"),
+  mode: z.enum(["Timed CBT", "Practice"]).default("Timed CBT"),
+  requestedCount: z.number().int().min(1).max(100).default(10),
+  durationMinutes: z.number().int().min(1).max(240).optional(),
+  shuffleOptions: z.boolean().optional(),
+  filters: z
+    .object({
+      bankScope: z.enum(["course", "english", "all"]).optional(),
+      pathway: z.string().max(120).optional(),
+      subject: z.string().max(200).optional(),
+      courseCode: z.string().max(60).optional(),
+      topic: z.string().max(200).optional(),
+      difficulty: z.string().max(60).optional(),
+      examYear: z.string().max(20).optional(),
+      institution: z.string().max(180).optional(),
+    })
+    .optional(),
+  recentQuestionIds: z.array(z.string().max(160)).max(600).optional(),
+  candidateQuestions: z.array(cbtCandidateQuestionSchema).min(1).max(1200),
+});
+
+app.post("/api/cbt/sessions/start", (req, res) => {
+  try {
+    const parsed = startCbtSessionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid CBT session configuration or candidate questions payload.",
+      });
+    }
+
+    const result = createCbtSession(parsed.data);
+    if (result.empty || !result.session || !result.sessionToken) {
+      return res.json({
+        success: true,
+        empty: true,
+        totalPoolCount: 0,
+        insufficientBank: true,
+        unseenPoolExhausted: true,
+        session: null,
+      });
+    }
+
+    const s = result.session;
+    res.json({
+      success: true,
+      empty: false,
+      totalPoolCount: s.totalPoolCount,
+      insufficientBank: s.insufficientBank,
+      unseenPoolExhausted: s.unseenPoolExhausted,
+      session: {
+        sessionId: s.sessionId,
+        sessionToken: result.sessionToken,
+        sessionType: s.sessionType,
+        mode: s.mode,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        durationSeconds: s.durationSeconds,
+        requestedCount: s.requestedCount,
+        selectedCount: s.selectedCount,
+        totalPoolCount: s.totalPoolCount,
+        insufficientBank: s.insufficientBank,
+        unseenPoolExhausted: s.unseenPoolExhausted,
+        filters: s.filters,
+        questions: s.questions,
+      },
+    });
+  } catch {
+    res.status(500).json({ success: false, error: "Failed to initialize CBT session." });
+  }
+});
+
+app.get("/api/cbt/sessions/:sessionId", (req, res) => {
+  const sessionId = String(req.params.sessionId || "").trim();
+  const token = String(req.headers["x-cbt-token"] || req.query.token || "").trim();
+  const requestUserId =
+    typeof req.headers["x-mediq-user"] === "string" ? req.headers["x-mediq-user"].trim() : undefined;
+
+  const session = getStoredCbtSession(sessionId);
+  if (!session) {
+    return res.status(404).json({ success: false, error: "Examination session not found or expired." });
+  }
+  if (!verifySessionToken(session, token, requestUserId)) {
+    return res.status(403).json({ success: false, error: "Invalid examination session token." });
+  }
+
+  res.json({
+    success: true,
+    session: {
+      sessionId: session.sessionId,
+      sessionType: session.sessionType,
+      mode: session.mode,
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt,
+      gradedAt: session.gradedAt,
+      durationSeconds: session.durationSeconds,
+      requestedCount: session.requestedCount,
+      selectedCount: session.selectedCount,
+      totalPoolCount: session.totalPoolCount,
+      insufficientBank: session.insufficientBank,
+      unseenPoolExhausted: session.unseenPoolExhausted,
+      filters: session.filters,
+      questions: session.questions,
+    },
+  });
+});
+
+app.post("/api/cbt/sessions/:sessionId/check", (req, res) => {
+  const sessionId = String(req.params.sessionId || "").trim();
+  const token = String(req.headers["x-cbt-token"] || req.body?.sessionToken || "").trim();
+  const requestUserId =
+    typeof req.headers["x-mediq-user"] === "string" ? req.headers["x-mediq-user"].trim() : undefined;
+
+  const session = getStoredCbtSession(sessionId);
+  if (!session) {
+    return res.status(404).json({ success: false, error: "Examination session not found or expired." });
+  }
+  if (!verifySessionToken(session, token, requestUserId)) {
+    return res.status(403).json({ success: false, error: "Invalid examination session token." });
+  }
+  if (session.mode === "Timed CBT" && !session.gradedAt) {
+    return res.status(403).json({
+      success: false,
+      error: "Individual answer checking is disabled during active Timed CBT examinations.",
+    });
+  }
+
+  const questionId = String(req.body?.questionId || "").trim();
+  const selectedOption = String(req.body?.selectedOption || "").trim();
+  if (!questionId || !selectedOption) {
+    return res.status(400).json({ success: false, error: "Missing questionId or selectedOption." });
+  }
+
+  const checkResult = checkSingleSessionQuestion(session, questionId, selectedOption);
+  if (!checkResult) {
+    return res.status(404).json({ success: false, error: "Question does not belong to this session." });
+  }
+
+  res.json({ success: true, result: checkResult });
+});
+
+app.post("/api/cbt/sessions/:sessionId/grade", (req, res) => {
+  try {
+    const sessionId = String(req.params.sessionId || "").trim();
+    const token = String(req.headers["x-cbt-token"] || req.body?.sessionToken || "").trim();
+    const requestUserId =
+      typeof req.headers["x-mediq-user"] === "string" ? req.headers["x-mediq-user"].trim() : undefined;
+
+    const session = getStoredCbtSession(sessionId);
+    if (!session) {
+      return res.status(404).json({ success: false, error: "Examination session not found or expired." });
+    }
+    if (!verifySessionToken(session, token, requestUserId)) {
+      return res.status(403).json({ success: false, error: "Invalid examination session token." });
+    }
+
+    const answers = req.body?.answers && typeof req.body.answers === "object" ? req.body.answers : {};
+    const negativeMarkingPenalty = req.body?.negativeMarkingPenalty ?? 0;
+    const passingScorePercent = req.body?.passingScorePercent ?? 50;
+
+    const grading = gradeStoredCbtSession(
+      session,
+      answers,
+      Number(negativeMarkingPenalty) || 0,
+      Number(passingScorePercent)
+    );
+    res.json({ success: true, grading });
+  } catch {
+    res.status(500).json({ success: false, error: "Failed to grade CBT session." });
+  }
+});
+
+// Legacy stateless fallback for offline packs synced after reconnection
 app.post("/api/cbt/grade", (req, res) => {
   try {
     const { items = [], negativeMarkingPenalty = 0, passingScorePercent = 50 } = req.body || {};
@@ -2626,6 +1981,156 @@ app.post("/api/cbt/grade", (req, res) => {
     });
   } catch {
     res.status(500).json({ success: false, error: "Failed to grade CBT submission." });
+  }
+});
+
+// ==========================================
+// SEMANTIC QUESTION DEDUPLICATION & QUALITY CONTROL APIs
+// ==========================================
+const dedupQuestionSchema = z.object({
+  id: z.string().min(1).max(160),
+  question: z.string().min(1).max(4000),
+  passage: z.string().max(12000).optional(),
+  questionType: z.string().max(40).optional(),
+  option_a: z.string().max(1000).optional(),
+  option_b: z.string().max(1000).optional(),
+  option_c: z.string().max(1000).optional(),
+  option_d: z.string().max(1000).optional(),
+  correct_answer: z.string().max(400).optional(),
+  subject: z.string().max(160).optional(),
+  topic: z.string().max(200).optional(),
+  courseId: z.string().max(160).optional(),
+  courseCode: z.string().max(60).optional(),
+  courseTitle: z.string().max(250).optional(),
+  difficulty: z.string().max(60).optional(),
+  explanation: z.string().max(4000).optional(),
+  reasoning: z.string().max(3000).optional(),
+  learningObjective: z.string().max(500).optional(),
+  chapter: z.string().max(200).optional(),
+  sectionRef: z.string().max(200).optional(),
+  diagramUrl: z.string().max(600).optional(),
+  sourceClassification: z.string().max(80).optional(),
+  reviewStatus: z.string().max(40).optional(),
+  examCategory: z.string().max(100).optional(),
+  academicLevel: z.string().max(100).optional(),
+  examYear: z.number().int().min(1900).max(2100).optional(),
+  dedupClusterId: z.string().max(120).optional(),
+  dedupStatus: z.string().max(60).optional(),
+  duplicateOfId: z.string().max(160).optional(),
+  createdAt: z.string().max(80).optional(),
+  bankScope: z.enum(["course", "english"]).optional(),
+});
+
+app.get("/api/dedup/settings", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+  res.json({ success: true, settings: getDedupSettings() });
+});
+
+app.post("/api/dedup/settings", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+  const updated = saveDedupSettings(req.body || {});
+  res.json({ success: true, settings: updated });
+});
+
+app.get("/api/dedup/history", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+  res.json({ success: true, history: getDedupHistory() });
+});
+
+app.get("/api/dedup/exclusions", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+  res.json({ success: true, exclusions: getDedupExclusions() });
+});
+
+app.post("/api/dedup/exclusions", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+  const primaryId = String(req.body?.primaryId || "").trim();
+  const secondaryId = String(req.body?.secondaryId || "").trim();
+  if (!primaryId || !secondaryId || primaryId === secondaryId) {
+    return res.status(400).json({ success: false, error: "Valid primaryId and secondaryId are required." });
+  }
+  const decisionRaw = String(req.body?.decision || "not_duplicate");
+  const decision =
+    decisionRaw === "kept_both" || decisionRaw === "excluded" ? decisionRaw : "not_duplicate";
+  const saved = upsertDedupExclusion({
+    primaryId,
+    secondaryId,
+    reason: String(req.body?.reason || "Verified distinct by administrator.").slice(0, 400),
+    decision,
+    decidedBy: auth.email || auth.uid || "admin",
+  });
+  res.json({ success: true, exclusion: saved });
+});
+
+app.delete("/api/dedup/exclusions/:pairKey", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+  const removed = removeDedupExclusion(decodeURIComponent(String(req.params.pairKey || "")));
+  res.json({ success: true, removed });
+});
+
+app.post("/api/dedup/audit", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+
+  const schema = z.object({
+    questions: z.array(dedupQuestionSchema).max(5000),
+    thresholds: z.record(z.string(), z.any()).optional(),
+    extraExcludedPairKeys: z.array(z.string().max(350)).max(2000).optional(),
+    runAiCheck: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: "Invalid semantic audit payload." });
+  }
+
+  try {
+    const report = await runServerAudit({
+      questions: parsed.data.questions,
+      thresholds: parsed.data.thresholds,
+      extraExcludedPairKeys: parsed.data.extraExcludedPairKeys,
+      runAiCheck: parsed.data.runAiCheck,
+      actorEmail: auth.email || auth.uid,
+    });
+    res.json({ success: true, report });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Semantic audit failed." });
+  }
+});
+
+app.post("/api/dedup/analyze-import", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) return res.status(403).json({ success: false, error: auth.error || "Forbidden." });
+
+  const schema = z.object({
+    incomingItems: z.array(dedupQuestionSchema.extend({ rowNumber: z.number().int().min(1) })).max(1500),
+    existingQuestions: z.array(dedupQuestionSchema).max(5000),
+    thresholds: z.record(z.string(), z.any()).optional(),
+    extraExcludedPairKeys: z.array(z.string().max(350)).max(2000).optional(),
+    runAiCheck: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: "Invalid import analysis payload." });
+  }
+
+  try {
+    const analysis = await runServerImportAnalysis({
+      incomingItems: parsed.data.incomingItems,
+      existingQuestions: parsed.data.existingQuestions,
+      thresholds: parsed.data.thresholds,
+      extraExcludedPairKeys: parsed.data.extraExcludedPairKeys,
+      runAiCheck: parsed.data.runAiCheck,
+      actorEmail: auth.email || auth.uid,
+    });
+    res.json({ success: true, analysis });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Import semantic analysis failed." });
   }
 });
 

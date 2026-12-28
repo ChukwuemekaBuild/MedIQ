@@ -17,6 +17,7 @@ export interface ParsedImportRow {
   academicLevel: string;
   difficulty: QuestionDifficulty;
   examCategory: string;
+  learningObjective?: string;
   diagramUrl?: string;
   status: "valid" | "duplicate" | "error";
   errorMessage?: string;
@@ -71,6 +72,7 @@ function normalizeAnswer(raw: string): string {
 
 export function normalizeQuestionText(q: string): string {
   return String(q || "")
+    .replace(/^\s*(?:#\d+|(?:question|item|q)\s*#?\d+|\d+)\s*[\.\)\:\-–—]+\s*/i, "")
     .toLowerCase()
     .replace(/\s+/g, " ")
     .replace(/[^a-z0-9 ]/g, "")
@@ -115,6 +117,7 @@ export function validateRawObjects(
       pickField(raw, ["examinationcategory", "examcategory", "category", "exam"]) ||
       options.defaultExamCategory ||
       "University";
+    const learningObjective = pickField(raw, ["learningobjective", "objective", "learningoutcome", "competency"]);
     const diagramUrl = pickField(raw, ["diagramurl", "imageurl", "image", "diagram"]);
 
     const errs: string[] = [];
@@ -162,6 +165,7 @@ export function validateRawObjects(
       academicLevel,
       difficulty,
       examCategory,
+      learningObjective: learningObjective || undefined,
       diagramUrl: diagramUrl || undefined,
       status,
       errorMessage: errorMessage || undefined,
@@ -322,3 +326,187 @@ function triggerDownload(blob: Blob, filename: string) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+import {
+  AnalyzedImportItem,
+  DedupQuestionInput,
+  DedupThresholds,
+  ImportClassification,
+  analyzeImportBatch,
+} from "../../shared/semanticDedup";
+
+export interface SemanticImportRowState {
+  tempId: string;
+  row: ParsedImportRow;
+  classification: ImportClassification | "error";
+  analysis: AnalyzedImportItem | null;
+  action: "import" | "skip";
+  overridden: boolean;
+}
+
+export function toDedupInputFromImportRow(
+  row: ParsedImportRow,
+  tempId: string,
+  bankScope: "course" | "english" = "course"
+): DedupQuestionInput & { rowNumber: number } {
+  return {
+    id: tempId,
+    rowNumber: row.rowNumber,
+    question: row.question,
+    passage: row.passage,
+    option_a: row.option_a,
+    option_b: row.option_b,
+    option_c: row.option_c,
+    option_d: row.option_d,
+    correct_answer: row.correct_answer,
+    subject: row.subject,
+    topic: row.topic,
+    courseCode: row.courseCode,
+    difficulty: row.difficulty,
+    explanation: row.explanation,
+    learningObjective: row.learningObjective,
+    diagramUrl: row.diagramUrl,
+    examCategory: row.examCategory,
+    academicLevel: row.academicLevel,
+    bankScope,
+  };
+}
+
+export async function runSemanticImportCheck(params: {
+  rows: ParsedImportRow[];
+  existingQuestions: DedupQuestionInput[];
+  bankScope: "course" | "english";
+  authToken?: string;
+  excludedPairKeys?: string[];
+  thresholds?: Partial<DedupThresholds>;
+  runAiCheck?: boolean;
+}): Promise<{
+  rowStates: SemanticImportRowState[];
+  counts: {
+    total: number;
+    newCount: number;
+    exactCount: number;
+    nearCount: number;
+    semanticCount: number;
+    templateCount: number;
+    needsReviewCount: number;
+    legitimateVariationCount: number;
+    errorCount: number;
+  };
+}> {
+  const validCandidates = params.rows.filter((r) => r.status !== "error");
+  const incomingInputs = validCandidates.map((r) =>
+    toDedupInputFromImportRow(r, `imp_r${r.rowNumber}`, params.bankScope)
+  );
+
+  let analysis: {
+    results: AnalyzedImportItem[];
+    counts: {
+      total: number;
+      newCount: number;
+      exactCount: number;
+      nearCount: number;
+      semanticCount: number;
+      templateCount: number;
+      needsReviewCount: number;
+      legitimateVariationCount: number;
+    };
+  } | null = null;
+
+  if (params.authToken && incomingInputs.length > 0) {
+    try {
+      const resp = await fetch("/api/dedup/analyze-import", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${params.authToken}`,
+        },
+        body: JSON.stringify({
+          incomingItems: incomingInputs,
+          existingQuestions: params.existingQuestions.slice(0, 4500),
+          thresholds: params.thresholds,
+          extraExcludedPairKeys: params.excludedPairKeys,
+          runAiCheck: Boolean(params.runAiCheck),
+        }),
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json?.success && json.analysis) {
+          analysis = json.analysis;
+        }
+      }
+    } catch {
+      // Fallback to isomorphic local engine seamlessly
+    }
+  }
+
+  if (!analysis) {
+    analysis = analyzeImportBatch(incomingInputs, params.existingQuestions, {
+      thresholds: params.thresholds,
+      excludedPairKeys: new Set(params.excludedPairKeys || []),
+    });
+  }
+
+  const byRow = new Map<number, AnalyzedImportItem>();
+  for (const item of analysis.results) {
+    byRow.set(item.rowNumber, item);
+  }
+
+  const rowStates: SemanticImportRowState[] = params.rows.map((row) => {
+    const tempId = `imp_r${row.rowNumber}`;
+    if (row.status === "error") {
+      return {
+        tempId,
+        row,
+        classification: "error",
+        analysis: null,
+        action: "skip",
+        overridden: false,
+      };
+    }
+    const item = byRow.get(row.rowNumber) || null;
+    const cls: ImportClassification = item?.classification || "new";
+    const blocked = Boolean(item?.shouldBlockByDefault);
+    return {
+      tempId,
+      row,
+      classification: cls,
+      analysis: item,
+      action: blocked ? "skip" : "import",
+      overridden: false,
+    };
+  });
+
+  return {
+    rowStates,
+    counts: {
+      total: params.rows.length,
+      newCount: analysis.counts.newCount,
+      exactCount: analysis.counts.exactCount,
+      nearCount: analysis.counts.nearCount,
+      semanticCount: analysis.counts.semanticCount,
+      templateCount: analysis.counts.templateCount,
+      needsReviewCount: analysis.counts.needsReviewCount,
+      legitimateVariationCount: analysis.counts.legitimateVariationCount,
+      errorCount: params.rows.filter((r) => r.status === "error").length,
+    },
+  };
+}
+
+export function exportDuplicateAuditReport(
+  format: "csv" | "json",
+  entries: Record<string, any>[],
+  filenameBase: string
+) {
+  const safeBase = filenameBase.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (format === "json") {
+    const blob = new Blob([JSON.stringify(entries, null, 2)], { type: "application/json" });
+    triggerDownload(blob, `${safeBase}.json`);
+    return;
+  }
+  const ws = XLSX.utils.json_to_sheet(entries);
+  const csv = XLSX.utils.sheet_to_csv(ws);
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  triggerDownload(blob, `${safeBase}.csv`);
+}
+

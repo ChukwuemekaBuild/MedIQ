@@ -25,7 +25,7 @@ import { MarkdownView } from "./MarkdownView";
 
 interface MediqExploreProps {
   questions: Question[];
-  textbooks: TextbookRecord[];
+  textbooks?: TextbookRecord[];
   materials?: LearningMaterial[];
   onAskTutor?: (initialPrompt: string) => void;
 }
@@ -40,7 +40,7 @@ const SUGGESTIONS = [
 
 export const MediqExplore: React.FC<MediqExploreProps> = ({
   questions,
-  textbooks,
+  textbooks = [],
   materials = [],
   onAskTutor,
 }) => {

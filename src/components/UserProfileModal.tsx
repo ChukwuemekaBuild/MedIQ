@@ -17,8 +17,13 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   onUpdateProfile,
 }) => {
   const [fullName, setFullName] = useState(user.fullName);
+  const normalizeCategory = (cat?: string): AcademicCategory =>
+    cat === "JAMB Preparation" ? "JAMB Preparation" : "University";
+  const normalizeLevel = (lvl?: string): string =>
+    ACADEMIC_LEVELS.includes((lvl || "") as any) ? (lvl as string) : "100 Level";
+
   const [academicCategory, setAcademicCategory] = useState<AcademicCategory>(
-    user.academicCategory || "University"
+    normalizeCategory(user.academicCategory)
   );
   const [institution, setInstitution] = useState(user.institution || "");
   const [faculty, setFaculty] = useState(user.faculty || "");
@@ -37,11 +42,11 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setFullName(user.fullName);
-      setAcademicCategory(user.academicCategory || "University");
+      setAcademicCategory(normalizeCategory(user.academicCategory));
       setInstitution(user.institution || "");
       setFaculty(user.faculty || "");
       setDepartment(user.department || "");
-      setLevelOrYear(user.levelOrYear || "100 Level");
+      setLevelOrYear(normalizeLevel(user.levelOrYear));
       setSemester(user.semester || "First Semester");
       setBio(user.bio || "");
       setCoursesInterestText((user.coursesOfInterest || []).join(", "));
@@ -170,12 +175,12 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-semibold mb-1">Institution / School</label>
+            <label className="block font-semibold mb-1">Institution / University</label>
             <input
               type="text"
               value={institution}
               onChange={(e) => setInstitution(e.target.value)}
-              placeholder="e.g. University of Lagos, Federal Science College"
+              placeholder="e.g. University of Lagos, Ahmadu Bello University"
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
           </div>

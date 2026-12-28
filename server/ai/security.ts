@@ -49,6 +49,21 @@ export function maskSecret(raw: string): string {
   return `••••${clean.slice(-4)}`;
 }
 
+export function redactSecretFromText(text: string, secret?: string | null): string {
+  let out = String(text || "");
+  if (secret && secret.trim().length >= 6 && secret !== "local") {
+    out = out.split(secret.trim()).join("[REDACTED]");
+  }
+  out = out
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, "[REDACTED]")
+    .replace(/gsk_[0-9A-Za-z]{16,}/g, "[REDACTED]")
+    .replace(/sk-or-v1-[0-9A-Za-z]{16,}/g, "[REDACTED]")
+    .replace(/nvapi-[0-9A-Za-z\-_]{16,}/g, "[REDACTED]")
+    .replace(/key=[0-9A-Za-z\-_]{16,}/gi, "key=[REDACTED]");
+  return out;
+}
+
 export function encryptSecret(plaintext: string): EncryptedSecret {
   const key = getMasterKey();
   const iv = crypto.randomBytes(12);

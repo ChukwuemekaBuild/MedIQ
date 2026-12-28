@@ -10,7 +10,7 @@ import type {
   TaskRoute,
 } from "./types";
 import { FREE_ONLY_MODE } from "./types";
-import { decryptSecret, encryptSecret, maskSecret } from "./security";
+import { decryptSecret, encryptSecret, maskSecret, redactSecretFromText } from "./security";
 import { buildDefaultBuiltInProviders } from "./adapters";
 import { getAllowedEnvironmentsForProvider, getNextDailyResetUtc, isBlockedPaidProvider } from "./freePolicy";
 
@@ -91,6 +91,35 @@ let providers: StoredProviderConfig[] = (() => {
 
     const def = byId.get(s.id);
     if (def) {
+      const upgradedFromDevTesting =
+        def.providerTier === "primary" &&
+        (s.providerTier === "dev_testing" || s.freeEligibility?.restrictedToTesting === true);
+
+      const mergedModels =
+        Array.isArray(s.models) && s.models.length > 0
+          ? upgradedFromDevTesting
+            ? s.models.map((m: any) =>
+                m?.freeStatus === "testing_only"
+                  ? {
+                      ...m,
+                      freeStatus: "verified_free",
+                      capabilities:
+                        def.id === "nvidia" && Array.isArray(m.capabilities) && !m.capabilities.includes("json")
+                          ? [...m.capabilities, "json"]
+                          : m.capabilities,
+                    }
+                  : m
+              )
+            : s.models
+          : def.models;
+
+      const mergedCapabilities =
+        upgradedFromDevTesting
+          ? Array.from(new Set([...(Array.isArray(s.capabilities) ? s.capabilities : []), ...def.capabilities]))
+          : Array.isArray(s.capabilities) && s.capabilities.length > 0
+          ? s.capabilities
+          : def.capabilities;
+
       byId.set(s.id, {
         ...def,
         ...s,
@@ -104,8 +133,14 @@ let providers: StoredProviderConfig[] = (() => {
         envKeyAliases: def.envKeyAliases,
         envAccountIdName: def.envAccountIdName,
         baseUrl: def.id === "ollama" ? s.baseUrl || def.baseUrl : def.baseUrl,
-        models: Array.isArray(s.models) && s.models.length > 0 ? s.models : def.models,
-        capabilities: Array.isArray(s.capabilities) && s.capabilities.length > 0 ? s.capabilities : def.capabilities,
+        enabled: upgradedFromDevTesting ? true : typeof s.enabled === "boolean" ? s.enabled : def.enabled,
+        allowPrivateTasks: upgradedFromDevTesting
+          ? def.allowPrivateTasks
+          : typeof s.allowPrivateTasks === "boolean"
+          ? s.allowPrivateTasks
+          : def.allowPrivateTasks,
+        models: mergedModels,
+        capabilities: mergedCapabilities,
         requestSettings: { ...def.requestSettings, ...(s.requestSettings || {}) },
         freeLimits: { ...def.freeLimits, ...(s.freeLimits || {}) },
         freeQuota: def.freeQuota,
@@ -117,16 +152,22 @@ let providers: StoredProviderConfig[] = (() => {
                 suspensionReason: s.freeEligibility.suspensionReason,
               }
             : {}),
-          // Non-primary tiers (dev_testing & deferred) stay locked out of production student traffic
+          // Preserve admin-saved productionAllowed for primary providers; keep deferred locked out
           restrictedToTesting: def.freeEligibility.restrictedToTesting,
           productionAllowed:
             def.providerTier !== "primary" || def.freeEligibility.restrictedToTesting
               ? false
+              : upgradedFromDevTesting
+              ? true
               : s.freeEligibility?.productionAllowed ?? def.freeEligibility.productionAllowed,
         },
+        lastTest:
+          upgradedFromDevTesting && s.lastTest?.status === "restricted_to_testing"
+            ? { ...s.lastTest, status: "connection_tested" }
+            : s.lastTest,
       });
     }
-    // Note: keep only the 9 built-in free providers (do not load unverified external paid custom endpoints)
+    // Note: keep only built-in free providers (do not load unverified external paid custom endpoints)
   }
   return Array.from(byId.values());
 })();
@@ -288,6 +329,8 @@ export function toSafeProviderView(
     quotaExhaustedToday: quotaExhausted,
     quotaResetAt: getNextDailyResetUtc(),
     lastTest: provider.lastTest,
+    lastError: provider.lastError,
+    lastErrorAt: provider.lastErrorAt,
     lastPricingCheckAt: provider.lastPricingCheckAt,
     createdAt: provider.createdAt,
     updatedAt: provider.updatedAt,
@@ -308,7 +351,7 @@ export function saveOrUpdateProvider(
   const now = new Date().toISOString();
   const existingIdx = providers.findIndex((p) => p.id === incoming.id);
   if (existingIdx < 0) {
-    throw new Error(`Unknown provider "${incoming.id}". Only the 9 approved free-only providers are supported.`);
+    throw new Error(`Unknown provider "${incoming.id}". Only the 6 approved and 3 deferred built-in providers are supported.`);
   }
   const existing = providers[existingIdx];
 
@@ -375,6 +418,30 @@ export function setProviderLastTest(
   const p = getStoredProviderById(providerId);
   if (!p) return;
   p.lastTest = lastTest;
+  if (lastTest.status === "free_verified" || lastTest.status === "connection_tested") {
+    p.lastError = undefined;
+    p.lastErrorAt = undefined;
+  } else if (lastTest.message) {
+    const keyInfo = resolveProviderApiKey(p);
+    p.lastError = redactSecretFromText(lastTest.message, keyInfo.apiKey).slice(0, 320);
+    p.lastErrorAt = lastTest.checkedAt;
+  }
+  p.updatedAt = new Date().toISOString();
+  persistProviders();
+}
+
+export function setProviderLastError(providerId: string, errorText: string | null) {
+  const p = getStoredProviderById(providerId);
+  if (!p) return;
+  if (!errorText) {
+    if (!p.lastError && !p.lastErrorAt) return;
+    p.lastError = undefined;
+    p.lastErrorAt = undefined;
+  } else {
+    const keyInfo = resolveProviderApiKey(p);
+    p.lastError = redactSecretFromText(errorText, keyInfo.apiKey).slice(0, 320);
+    p.lastErrorAt = new Date().toISOString();
+  }
   p.updatedAt = new Date().toISOString();
   persistProviders();
 }
@@ -404,12 +471,15 @@ function buildDefaultSettings(): AiEngineSettings {
 
   return {
     freeOnlyMode: FREE_ONLY_MODE,
+    routingStrategy: "priority",
     defaultRoute: { providerId: "gemini", model: routineModel },
     fallbackOrder: [
-      { providerId: "gemini", model: reasoningModel },
+      { providerId: "gemini", model: routineModel },
       { providerId: "groq", model: "qwen/qwen3.8-27b" },
       { providerId: "openrouter", model: "openrouter/free" },
       { providerId: "cloudflare", model: "@cf/meta/llama-3.1-8b-instruct" },
+      { providerId: "cohere", model: "c4ai-command-r7b-12-2024" },
+      { providerId: "nvidia", model: "nvidia/llama-3.1-nemotron-nano-8b-v1" },
     ],
     taskRoutes: {
       generate_questions: { providerId: "gemini", model: routineModel },
@@ -457,8 +527,14 @@ let engineSettings: AiEngineSettings = (() => {
     if (r && validRoute(r)) cleanTaskRoutes[k] = r;
   }
 
+  const validStrategy =
+    saved.routingStrategy === "availability" || saved.routingStrategy === "round_robin"
+      ? saved.routingStrategy
+      : "priority";
+
   return {
     freeOnlyMode: FREE_ONLY_MODE,
+    routingStrategy: validStrategy,
     defaultRoute: validRoute(saved.defaultRoute) ? saved.defaultRoute! : defaults.defaultRoute,
     fallbackOrder: cleanFallback.length > 0 ? cleanFallback : defaults.fallbackOrder,
     taskRoutes: cleanTaskRoutes,
@@ -489,9 +565,17 @@ export function getEngineSettings(): AiEngineSettings {
 }
 
 export function saveEngineSettings(patch: Partial<AiEngineSettings>, updatedBy?: string): AiEngineSettings {
+  const nextStrategy =
+    patch.routingStrategy === "priority" ||
+    patch.routingStrategy === "availability" ||
+    patch.routingStrategy === "round_robin"
+      ? patch.routingStrategy
+      : engineSettings.routingStrategy || "priority";
+
   const next: AiEngineSettings = {
     // FREE_ONLY_MODE can NEVER be turned off
     freeOnlyMode: FREE_ONLY_MODE,
+    routingStrategy: nextStrategy,
     defaultRoute: patch.defaultRoute || engineSettings.defaultRoute,
     fallbackOrder: Array.isArray(patch.fallbackOrder) ? patch.fallbackOrder : engineSettings.fallbackOrder,
     taskRoutes: patch.taskRoutes ? { ...engineSettings.taskRoutes, ...patch.taskRoutes } : engineSettings.taskRoutes,

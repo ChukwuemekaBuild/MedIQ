@@ -100,11 +100,11 @@ export const StudyPlannerAndRevision: React.FC<StudyPlannerAndRevisionProps> = (
   const [statusMsg, setStatusMsg] = useState("");
 
   // Form state
-  const [examTarget, setExamTarget] = useState("Professional Medical Laboratory Science Exam");
+  const [examTarget, setExamTarget] = useState("Semester CBT & Academic Examination");
   const [examDate, setExamDate] = useState("");
   const [hoursPerWeek, setHoursPerWeek] = useState(14);
   const [subjectsText, setSubjectsText] = useState(
-    "Hematology, Clinical Chemistry, Medical Microbiology, Histopathology"
+    "Biology, Chemistry, Physics, Use of English"
   );
   const [customWeakTopics, setCustomWeakTopics] = useState("");
 
@@ -201,7 +201,7 @@ export const StudyPlannerAndRevision: React.FC<StudyPlannerAndRevisionProps> = (
           examDate,
           hoursPerWeek,
           weakTopics,
-          userType: profile?.userType || "Medical/Health Science Student",
+          userType: profile?.userType || "Academic Student",
         }),
       });
       const json = await resp.json();

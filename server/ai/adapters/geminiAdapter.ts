@@ -6,6 +6,7 @@ import type {
   ProviderConnectivityResult,
   StoredProviderConfig,
 } from "../types";
+import { redactSecretFromText } from "../security";
 import {
   ProviderAdapter,
   ProviderRequestError,
@@ -158,14 +159,15 @@ export const geminiAdapter: ProviderAdapter = {
       };
     } catch (err: any) {
       const { status, text } = getErrorDetails(err);
-      const isRL = isRateLimitText(status, text);
+      const safeText = redactSecretFromText(text, apiKey);
+      const isRL = isRateLimitText(status, safeText);
       const isAuth = status === 401 || status === 403;
       throw new ProviderRequestError({
-        message: text || `Gemini (${request.model}) request failed.`,
+        message: safeText || `Gemini (${request.model}) request failed.`,
         status: isRL ? 429 : status,
         providerId: provider.id,
         model: request.model,
-        retryAfter: extractRetryAfterFromText(text),
+        retryAfter: extractRetryAfterFromText(safeText),
         isRateLimit: isRL,
         isAuthError: isAuth,
         isRetryable: !isRL && !isAuth && status >= 500,

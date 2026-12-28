@@ -1,21 +1,17 @@
 import { AcademicCourse } from "../types";
 
 export const ACADEMIC_CATEGORIES = [
-  "Secondary School",
   "JAMB Preparation",
   "University",
-  "Other Academic Preparation",
 ] as const;
 
 export const ACADEMIC_LEVELS = [
+  "JAMB UTME",
   "100 Level",
   "200 Level",
   "300 Level",
   "400 Level",
   "500 Level",
-  "Secondary School",
-  "JAMB UTME",
-  "Other",
 ] as const;
 
 export const SEMESTERS = [

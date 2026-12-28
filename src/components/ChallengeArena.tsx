@@ -34,6 +34,7 @@ import {
   Question,
 } from "../types";
 import { MOCK_QUESTIONS } from "../data/mockData";
+import { selectDiverseQuestionsForSession } from "../../shared/semanticDedup";
 
 interface ChallengeArenaProps {
   bankQuestions?: Question[];
@@ -239,7 +240,10 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
   }, [leaderboard, lbFilter, lbSubject]);
 
   const pickQuestionsFor = (subjectOrCode: string, count: number, strictCourse = false): Question[] => {
-    const combined = [...bankQuestions, ...MOCK_QUESTIONS];
+    const activeBank = bankQuestions.filter(
+      (q) => q.reviewStatus !== "archived" && q.dedupStatus !== "archived_duplicate"
+    );
+    const combined = [...activeBank, ...MOCK_QUESTIONS];
     const target = subjectOrCode.trim().toUpperCase();
     let pool = combined;
 
@@ -255,7 +259,8 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
       }
     }
     const shuffled = [...pool].sort(() => Math.random() - 0.5);
-    return shuffled.slice(0, Math.min(count, shuffled.length));
+    const diverse = selectDiverseQuestionsForSession(shuffled);
+    return diverse.slice(0, Math.min(count, diverse.length));
   };
 
   const startOfficialChallenge = (c: ChallengeRecord) => {

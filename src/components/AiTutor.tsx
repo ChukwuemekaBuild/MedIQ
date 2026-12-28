@@ -31,10 +31,10 @@ interface AiTutorProps {
 }
 
 const STARTER_PROMPTS = [
-  "Explain the coagulation cascade using a simple clinical analogy",
-  "Compare Gram-positive and Gram-negative bacterial cell walls",
-  "Quiz me with 3 short questions on renal clearance",
-  "Simplify Michaelis-Menten kinetics for an exam revision sheet",
+  "Explain cellular respiration step by step for an upcoming CBT exam",
+  "Summarize the rules of subject-verb agreement with JAMB examples",
+  "Compare Mitosis and Meiosis in a concise revision table",
+  "Quiz me with 3 short questions on chemical equilibrium",
 ];
 
 export const AiTutor: React.FC<AiTutorProps> = ({ initialPrompt = "" }) => {
@@ -43,9 +43,9 @@ export const AiTutor: React.FC<AiTutorProps> = ({ initialPrompt = "" }) => {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [input, setInput] = useState(initialPrompt);
-  const [discipline, setDiscipline] = useState("Medical & Health Sciences");
-  const [subject, setSubject] = useState("Medical Laboratory Science");
-  const [academicLevel, setAcademicLevel] = useState("Undergraduate (200-300 Level)");
+  const [discipline, setDiscipline] = useState("General Academics");
+  const [subject, setSubject] = useState("Biology");
+  const [academicLevel, setAcademicLevel] = useState("Introductory (JAMB / 100 Level)");
   const [explanationDepth, setExplanationDepth] = useState("Balanced with examples");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -276,13 +276,15 @@ export const AiTutor: React.FC<AiTutorProps> = ({ initialPrompt = "" }) => {
             onChange={(e) => setDiscipline(e.target.value)}
             className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
           >
+            <option>General Academics</option>
+            <option>JAMB / UTME Preparation</option>
+            <option>University Sciences & Engineering</option>
+            <option>Arts, Law & Social Sciences</option>
             <option>Medical & Health Sciences</option>
             <option>Medical Laboratory Science</option>
             <option>Medicine & Surgery</option>
-            <option>Biomedical Sciences</option>
             <option>Nursing & Allied Health</option>
             <option>Pharmacy & Pharmacology</option>
-            <option>JAMB Pre-Medical Sciences</option>
           </select>
         </label>
 

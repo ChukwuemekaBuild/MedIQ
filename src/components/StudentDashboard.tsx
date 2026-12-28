@@ -13,10 +13,8 @@ import {
   GraduationCap,
   Layers,
   Megaphone,
-  Search,
-  Sparkles,
   TrendingUp,
-  Upload,
+  Trophy,
   Users,
 } from "lucide-react";
 import {
@@ -34,10 +32,9 @@ interface StudentDashboardProps {
   recentAttempts: QuizAttempt[];
   jambConfig?: JambConfig;
   announcements?: Announcement[];
-  studentUploadsCount?: number;
   joinedCommunitiesCount?: number;
   isSignedIn?: boolean;
-  onStartQuiz: (subject?: string) => void;
+  onStartQuiz: (subject?: string, topic?: string, bankScope?: "course" | "english") => void;
   onPracticeTopic: (subject: string, topic: string) => void;
   onOpenAiAssistant: () => void;
   onNavigate?: (tab: string) => void;
@@ -49,7 +46,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   recentAttempts,
   jambConfig,
   announcements = [],
-  studentUploadsCount = 0,
   joinedCommunitiesCount = 0,
   isSignedIn = false,
   onStartQuiz,
@@ -58,7 +54,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onNavigate,
   onOpenAuth,
 }) => {
-  // Compute REAL stats strictly from recentAttempts (zero fabricated percentages!)
+  // Real metrics computed strictly from recentAttempts (zero fabricated statistics)
   const metrics = useMemo(() => {
     const count = recentAttempts.length;
     const totalQs = recentAttempts.reduce((sum, a) => sum + (a.totalQuestions || 0), 0);
@@ -97,9 +93,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         user={user}
         recentAttempts={recentAttempts}
         jambConfig={jambConfig}
+        announcements={announcements}
+        joinedCommunitiesCount={joinedCommunitiesCount}
+        isSignedIn={isSignedIn}
         onStartCbt={(sub) => onStartQuiz(sub)}
         onPracticeTopic={onPracticeTopic}
         onOpenAiAssistant={onOpenAiAssistant}
+        onNavigate={onNavigate}
+        onOpenAuth={onOpenAuth}
       />
     );
   }
@@ -120,34 +121,110 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       subject: attempt.subject,
     }));
 
-  const firstName = (user.fullName || "Learner").split(/\s+/)[0];
+  const firstName = (user.fullName || "Student").split(/\s+/)[0];
 
-  const quickActions = [
-    { id: "course-library", label: "Digital Library", desc: "Courses & official files", icon: GraduationCap, tone: "text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-950/60" },
-    { id: "my-uploads", label: "My Uploads", desc: isSignedIn ? `${studentUploadsCount} private file${studentUploadsCount === 1 ? "" : "s"}` : "Private AI study docs", icon: Upload, tone: "text-cyan-600 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-950/60" },
-    { id: "community", label: "Community", desc: isSignedIn ? `${joinedCommunitiesCount} joined course${joinedCommunitiesCount === 1 ? "" : "s"}` : "Forums & study groups", icon: Users, tone: "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60" },
-    { id: "ai-tutor", label: "AI Tutor", desc: "Ask & voice learn", icon: Brain, tone: "text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/60" },
-    { id: "flashcards", label: "Flashcards", desc: "Quick recall review", icon: Layers, tone: "text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60" },
-    { id: "explore", label: "Explore Topic", desc: "Notes & web sources", icon: Search, tone: "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60" },
-    { id: "study-planner", label: "Study Plan", desc: "Schedule & daily goal", icon: Calendar, tone: "text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/60" },
-    { id: "question-generator", label: "Generate Qs", desc: "Custom exam practice", icon: Sparkles, tone: "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60" },
+  // STRICT 9-FEATURE DASHBOARD ORDER (DO NOT ALTER ORDER)
+  const coreDashboardFeatures = [
+    {
+      id: "quiz-engine",
+      order: 1,
+      label: "1. CBT Examination Centre",
+      desc: "JAMB/UTME & University course-code CBT, Use of English, auto-marking & PDF reports.",
+      icon: ClipboardCheck,
+      primary: true,
+      tone: "text-white bg-teal-600",
+    },
+    {
+      id: "past-questions",
+      order: 2,
+      label: "2. Past Questions",
+      desc: "Previous exam questions by pathway, institution, subject, course code, topic & year.",
+      icon: BookOpen,
+      primary: false,
+      tone: "text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/60",
+    },
+    {
+      id: "course-library",
+      order: 3,
+      label: "3. Course Question Banks",
+      desc: "Validated course-code banks, separated subjects, explanations & Digital Library.",
+      icon: GraduationCap,
+      primary: false,
+      tone: "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60",
+    },
+    {
+      id: "challenges",
+      order: 4,
+      label: "4. Challenge Arena",
+      desc: "Timed competitive quizzes, live sprints & leaderboards.",
+      icon: Trophy,
+      primary: false,
+      tone: "text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60",
+    },
+    {
+      id: "flashcards",
+      order: 5,
+      label: "5. Smart Flashcards",
+      desc: "Spaced repetition revision decks, saved cards & recall progress.",
+      icon: Layers,
+      primary: false,
+      tone: "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60",
+    },
+    {
+      id: "analytics",
+      order: 6,
+      label: "6. Performance Analytics",
+      desc: "Exam scores, subject performance, weak-topic insights & readiness trends.",
+      icon: TrendingUp,
+      primary: false,
+      tone: "text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/60",
+    },
+    {
+      id: "study-planner",
+      order: 7,
+      label: "7. Study Planner",
+      desc: "Study timetables, daily goals, exam dates, revision plans & streaks.",
+      icon: Calendar,
+      primary: false,
+      tone: "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60",
+    },
+    {
+      id: "ai-tutor",
+      order: 8,
+      label: "8. AI Tutor",
+      desc: "Step-by-step academic help, question explanations & voice interaction.",
+      icon: Brain,
+      primary: false,
+      tone: "text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/60",
+    },
+    {
+      id: "community",
+      order: 9,
+      label: "9. Community",
+      desc: isSignedIn
+        ? `${joinedCommunitiesCount} joined course${joinedCommunitiesCount === 1 ? "" : "s"} · Group chats, sessions & peer tutoring`
+        : "Community feed, group chats, study groups, sessions & peer tutoring.",
+      icon: Users,
+      primary: false,
+      tone: "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60",
+    },
   ];
 
   return (
-    <div className="bg-slate-50 dark:bg-slate-950 py-6 sm:py-8 px-4 sm:px-6 lg:px-8 text-slate-900 dark:text-slate-100">
-      <div className="max-w-6xl mx-auto space-y-6">
-        {/* Friendly Guest Sync Banner */}
+    <div className="bg-slate-50 dark:bg-slate-950 py-5 sm:py-8 px-4 sm:px-6 lg:px-8 text-slate-900 dark:text-slate-100">
+      <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6">
+        {/* Guest Sync Banner */}
         {!isSignedIn && onOpenAuth && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/60 text-xs">
             <div className="flex items-center gap-2.5 text-teal-900 dark:text-teal-200">
               <Cloud className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
               <span>
-                <strong>You're exploring as a guest.</strong> Sign in with Google to save quiz scores, flashcards, and notes to your account.
+                <strong>Guest Mode:</strong> Sign in with Google to sync your CBT scores, flashcards, and study plans across devices.
               </span>
             </div>
             <button
               onClick={onOpenAuth}
-              className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-semibold shrink-0 self-start sm:self-auto transition-colors"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-semibold shrink-0 self-start sm:self-auto transition-colors"
             >
               Sign In
             </button>
@@ -179,97 +256,123 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
         )}
 
-        {/* Greeting Header */}
+        {/* Greeting Header — CBT Exam as Primary Action */}
         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1">
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">
               {user.academicCategory || user.userType || "Academic Workspace"}
-              {user.levelOrYear ? ` • ${user.levelOrYear}` : ""}
+              {user.levelOrYear ? ` · ${user.levelOrYear}` : ""}
             </p>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-              {isSignedIn ? `Welcome back, ${firstName}` : "Your Study Dashboard"}
+              {isSignedIn ? `Welcome back, ${firstName}` : "Student Examination Dashboard"}
             </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              Browse your courses, practise questions, or pick up where you left off.
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              Prepare Smarter. Practise Confidently. Excel in Your Examinations.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <WhatsAppChannelButton variant="button" />
-            <button
-              onClick={() => go("ai-tutor")}
-              className="px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5"
-            >
-              <Brain className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              <span>Ask AI Tutor</span>
-            </button>
             <button
               onClick={() => onStartQuiz()}
-              className="px-4 py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-xs"
+              className="min-h-[44px] px-5 py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 shadow-xs whitespace-nowrap"
             >
-              <ClipboardCheck className="w-4 h-4" />
-              <span>Start Quiz</span>
+              <ClipboardCheck className="w-4 h-4 shrink-0" />
+              <span>Start CBT Examination</span>
             </button>
+            <button
+              onClick={() => go("past-questions")}
+              className="min-h-[44px] px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span>Past Questions</span>
+            </button>
+            <WhatsAppChannelButton variant="button" />
           </div>
         </section>
 
-        {/* Key Stats Strip (clean, readable, tabular) */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Average Score</p>
-            <p className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {metrics.count > 0 ? `${metrics.avgScore}%` : "—"}
-            </p>
-            <p className="text-[11px] text-slate-400">
-              {metrics.count > 0 ? `Across ${metrics.count} attempt${metrics.count === 1 ? "" : "s"}` : "No quizzes yet"}
-            </p>
+        {/* STRICT 9-FEATURE STUDENT DASHBOARD ORDER */}
+        <section className="space-y-3" aria-label="Student Dashboard Features">
+          <div className="flex items-end justify-between gap-2">
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                Examination &amp; Academic Workspace
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Start with CBT practice or past questions, then explore your study tools below.
+              </p>
+            </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Questions Practised</p>
-            <p className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {metrics.totalQs}
-            </p>
-            <p className="text-[11px] text-slate-400">Total answered items</p>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Study Streak</p>
-            <p className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums flex items-center gap-1.5">
-              <span>{user.learningStreakDays || 0}d</span>
-              <Flame className="w-5 h-5 text-amber-500" />
-            </p>
-            <p className="text-[11px] text-slate-400">Keep revising daily</p>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Focus Area</p>
-            <p className="text-lg font-bold text-slate-900 dark:text-white truncate">
-              {metrics.weakest ? metrics.weakest.subject : "Balanced"}
-            </p>
-            <p className="text-[11px] text-slate-400 tabular-nums">
-              {metrics.weakest ? `${metrics.weakest.pct}% accuracy` : "Take a quiz to detect"}
-            </p>
-          </div>
-        </section>
-
-        {/* Quick Access Grid */}
-        <section className="space-y-3">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white">Quick Study Tools</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {quickActions.map((act) => {
+          {/* 1. Prominent Flagship CBT Card + Remaining 8 Ordered Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {coreDashboardFeatures.map((act) => {
               const Icon = act.icon;
+              if (act.primary) {
+                return (
+                  <div
+                    key={act.label}
+                    className="sm:col-span-2 lg:col-span-3 bg-white dark:bg-slate-900 border-2 border-teal-500/80 dark:border-teal-600 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-xs"
+                  >
+                    <div className="flex items-start gap-4 min-w-0">
+                      <div className="w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center shrink-0">
+                        <Icon className="w-6 h-6" />
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                          {act.label}
+                        </h3>
+                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                          {act.desc}
+                        </p>
+                        <div className="flex flex-wrap gap-2 pt-2">
+                          <button
+                            onClick={() => onStartQuiz("Use of English", "All", "english")}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/50 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            Use of English CBT
+                          </button>
+                          <button
+                            onClick={() => go("quiz-engine")}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/50 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            Subject &amp; Course-Code CBT
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => go("quiz-engine")}
+                      className="min-h-[46px] px-6 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shrink-0 transition-colors whitespace-nowrap"
+                    >
+                      <span>Open CBT Centre</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              }
+
               return (
                 <button
-                  key={act.id}
+                  key={act.label}
                   onClick={() => go(act.id)}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-600 rounded-2xl p-3.5 text-left transition-all hover:shadow-xs space-y-2.5"
+                  className={`bg-white dark:bg-slate-900 border rounded-2xl p-4 text-left transition-all hover:shadow-xs flex items-start gap-3.5 group min-h-[84px] ${
+                    act.order === 2
+                      ? "border-sky-300 dark:border-sky-800/80 hover:border-sky-500"
+                      : "border-slate-200 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-600"
+                  }`}
                 >
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${act.tone}`}>
-                    <Icon className="w-4 h-4" />
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${act.tone}`}>
+                    <Icon className="w-5 h-5" />
                   </div>
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{act.label}</p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{act.desc}</p>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors truncate">
+                        {act.label}
+                      </p>
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-teal-600 shrink-0" />
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                      {act.desc}
+                    </p>
                   </div>
                 </button>
               );
@@ -277,15 +380,55 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
         </section>
 
-        {/* Trend Chart + Next Best Actions */}
+        {/* Real Activity Summary Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Average CBT Score</p>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
+              {metrics.count > 0 ? `${metrics.avgScore}%` : "—"}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              {metrics.count > 0 ? `Across ${metrics.count} attempt${metrics.count === 1 ? "" : "s"}` : "No CBT attempts yet"}
+            </p>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Questions Answered</p>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
+              {metrics.totalQs}
+            </p>
+            <p className="text-[11px] text-slate-400">Recorded CBT items</p>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Study Streak</p>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums flex items-center gap-1.5">
+              <span>{user.learningStreakDays || 0}d</span>
+              <Flame className="w-5 h-5 text-amber-500" />
+            </p>
+            <p className="text-[11px] text-slate-400">Daily revision streak</p>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Weakest Subject</p>
+            <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+              {metrics.weakest ? metrics.weakest.subject : "Not enough data"}
+            </p>
+            <p className="text-[11px] text-slate-400 tabular-nums">
+              {metrics.weakest ? `${metrics.weakest.pct}% accuracy` : "Complete a CBT test first"}
+            </p>
+          </div>
+        </section>
+
+        {/* Trend Chart + Weak-Topic Focus (Strictly Real Attempts) */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
-                  <TrendingUp className="w-4 h-4 text-teal-600" /> Score Trend
+                  <TrendingUp className="w-4 h-4 text-teal-600" /> Examination Score Trend
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">Your recent quiz accuracy over time</p>
+                <p className="text-xs text-slate-500 mt-0.5">Accuracy across your completed CBT sessions</p>
               </div>
               {onNavigate && (
                 <button
@@ -297,7 +440,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               )}
             </div>
 
-            <div className="h-56 w-full">
+            <div className="h-52 w-full">
               {chartData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData}>
@@ -330,18 +473,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </ResponsiveContainer>
               ) : (
                 <div className="h-full rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center text-center p-6 space-y-2">
-                  <BookOpen className="w-7 h-7 text-slate-400" />
+                  <ClipboardCheck className="w-7 h-7 text-slate-400" />
                   <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    No quiz history yet
+                    No CBT examination history yet
                   </p>
                   <p className="text-xs text-slate-500 max-w-xs">
-                    Complete your first practice quiz to unlock score trends and weak-topic detection.
+                    Complete your first CBT session to unlock real performance trends and weak-topic insights.
                   </p>
                   <button
                     onClick={() => onStartQuiz()}
-                    className="mt-1 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold"
+                    className="mt-1 min-h-[40px] px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold"
                   >
-                    Take First Quiz
+                    Start First CBT Test
                   </button>
                 </div>
               )}
@@ -349,13 +492,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
 
           {/* Suggested Focus from Real Attempts */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
             <div>
               <h3 className="font-bold text-slate-900 dark:text-white text-sm">
-                Recommended Focus Areas
+                Priority Revision Subjects
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Based on your lowest-scoring subjects
+                Computed from your lowest-scoring CBT subjects
               </p>
             </div>
 
@@ -407,35 +550,35 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             ) : (
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center space-y-3">
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Finish one quiz in any subject and MedIQ will automatically highlight where to spend your revision time.
+                  Complete a CBT assessment in any subject to highlight weak areas and target your study plan.
                 </p>
                 <button
                   onClick={() => go("study-planner")}
                   className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
                 >
-                  Open Daily Revision →
+                  Open Study Planner →
                 </button>
               </div>
             )}
           </div>
         </section>
 
-        {/* Recent Attempts Table */}
-        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+        {/* Recent Examination History Table */}
+        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="font-bold text-slate-900 dark:text-white text-sm">Recent Quiz Attempts</h3>
+            <h3 className="font-bold text-slate-900 dark:text-white text-sm">Examination History</h3>
             <button
               onClick={() => onStartQuiz()}
               className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
             >
-              <span>New quiz</span>
+              <span>New CBT exam</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
           {recentAttempts.length === 0 ? (
-            <p className="text-xs text-slate-500 py-6 text-center">
-              You haven't completed any quizzes yet. Start a short practice session anytime.
+            <p className="text-xs text-slate-500 py-5 text-center">
+              No completed CBT examinations recorded yet.
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -443,7 +586,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider text-[10px]">
                   <tr>
                     <th className="p-3 rounded-l-lg">Date</th>
-                    <th className="p-3">Subject</th>
+                    <th className="p-3">Subject / Course</th>
                     <th className="p-3">Score</th>
                     <th className="p-3 rounded-r-lg text-right">Accuracy</th>
                   </tr>

@@ -9,7 +9,7 @@
       // Redirects any deep path request back to the base /MedIQ/ entry point
       var base = "/MedIQ/";
       if (window.location.pathname !== base) {
-        window.location.replace(base);
+        window.location.replace(base + window.location.search + window.location.hash);
       }
     </script>
   </head>

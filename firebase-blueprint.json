@@ -133,6 +133,10 @@
         "chapter": { "type": "string", "maxLength": 200 },
         "sectionRef": { "type": "string", "maxLength": 200 },
         "pageRef": { "type": "string", "maxLength": 80 },
+        "dedupClusterId": { "type": "string", "maxLength": 120 },
+        "dedupStatus": { "type": "string", "enum": ["unique", "archived_duplicate", "kept_both", "merged_target"] },
+        "duplicateOfId": { "type": "string", "maxLength": 160 },
+        "mergedFromIds": { "type": "array" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -510,6 +514,10 @@
         "diagramUrl": { "type": "string", "maxLength": 500 },
         "sourceClassification": { "type": "string", "enum": ["TEXTBOOK-BASED", "EXTERNALLY SUPPLEMENTED", "AI-GENERATED", "VERIFIED"] },
         "reviewStatus": { "type": "string", "enum": ["draft", "pending", "approved", "published", "rejected", "archived"] },
+        "dedupClusterId": { "type": "string", "maxLength": 120 },
+        "dedupStatus": { "type": "string", "enum": ["unique", "archived_duplicate", "kept_both", "merged_target"] },
+        "duplicateOfId": { "type": "string", "maxLength": 160 },
+        "mergedFromIds": { "type": "array" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -769,6 +777,77 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "materialId", "title", "courseCode", "fileUrl", "createdAt"]
+    },
+    "DedupReviewRecord": {
+      "title": "DedupReviewRecord",
+      "description": "Administrator duplicate review decision record preserving audit accountability.",
+      "type": "object",
+      "properties": {
+        "pairKey": { "type": "string", "maxLength": 340 },
+        "primaryId": { "type": "string", "maxLength": 160 },
+        "secondaryId": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 60 },
+        "confidence": { "type": "number" },
+        "decision": { "type": "string", "enum": ["confirmed_duplicate", "not_duplicate", "kept_both", "retained_preferred", "merged_metadata", "excluded", "restored"] },
+        "retainedId": { "type": "string", "maxLength": 160 },
+        "archivedId": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pairKey", "primaryId", "secondaryId", "decision", "actorId", "createdAt"]
+    },
+    "DedupExclusionRecord": {
+      "title": "DedupExclusionRecord",
+      "description": "Verified non-duplicate pair exclusion from future semantic audits.",
+      "type": "object",
+      "properties": {
+        "pairKey": { "type": "string", "maxLength": 340 },
+        "primaryId": { "type": "string", "maxLength": 160 },
+        "secondaryId": { "type": "string", "maxLength": 160 },
+        "decision": { "type": "string", "enum": ["not_duplicate", "kept_both", "excluded"] },
+        "reason": { "type": "string", "maxLength": 400 },
+        "primaryPreview": { "type": "string", "maxLength": 240 },
+        "secondaryPreview": { "type": "string", "maxLength": 240 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pairKey", "primaryId", "secondaryId", "decision", "createdBy", "createdAt"]
+    },
+    "QuestionBackupSnapshot": {
+      "title": "QuestionBackupSnapshot",
+      "description": "Pre-archive / pre-merge snapshot allowing non-destructive one-click rollback.",
+      "type": "object",
+      "properties": {
+        "bankScope": { "type": "string", "enum": ["course", "english"] },
+        "questionId": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 60 },
+        "relatedPairKey": { "type": "string", "maxLength": 340 },
+        "previousData": { "type": "object" },
+        "restoredAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bankScope", "questionId", "action", "previousData", "createdBy", "createdAt"]
+    },
+    "DedupSettingsRecord": {
+      "title": "DedupSettingsRecord",
+      "description": "Global semantic deduplication threshold configuration.",
+      "type": "object",
+      "properties": {
+        "nearMinScore": { "type": "number" },
+        "semanticMinScore": { "type": "number" },
+        "templateMinScore": { "type": "number" },
+        "reviewBandLow": { "type": "number" },
+        "aiVerifyBorderline": { "type": "boolean" },
+        "crossCourseCheck": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nearMinScore", "semanticMinScore", "templateMinScore", "updatedAt"]
     }
   },
   "firestore": {
@@ -814,6 +893,10 @@
     "/aiProviderConfigs/{configId}": { "schema": { "$ref": "AiProviderConfig" }, "description": "Non-secret AI model routing and limits." },
     "/aiUsageLogs/{logId}": { "schema": { "$ref": "AiUsageLog" }, "description": "AI usage telemetry for admin monitoring." },
     "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Security and content administration audit logs." },
-    "/dailyRevisions/{revisionId}": { "schema": { "$ref": "DailyRevision" }, "description": "Daily revision completion log." }
+    "/dailyRevisions/{revisionId}": { "schema": { "$ref": "DailyRevision" }, "description": "Daily revision completion log." },
+    "/dedupReviews/{reviewId}": { "schema": { "$ref": "DedupReviewRecord" }, "description": "Semantic duplicate review audit decisions." },
+    "/dedupExclusions/{exclusionId}": { "schema": { "$ref": "DedupExclusionRecord" }, "description": "Verified non-duplicate pair exclusions." },
+    "/questionBackups/{backupId}": { "schema": { "$ref": "QuestionBackupSnapshot" }, "description": "Question backup snapshots for rollback." },
+    "/dedupSettings/{settingId}": { "schema": { "$ref": "DedupSettingsRecord" }, "description": "Global semantic deduplication threshold settings." }
   }
 }

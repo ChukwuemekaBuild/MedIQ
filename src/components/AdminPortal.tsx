@@ -13,7 +13,6 @@ import {
   Question,
   QuestionDifficulty,
   ReviewStatus,
-  TextbookRecord,
   UploadHistoryRecord,
   UserProfile,
 } from "../types";
@@ -27,7 +26,6 @@ import {
   deleteBankQuestion,
   deleteChallenge,
   deleteResource,
-  deleteTextbook,
   fetchAdminChallengeSubmissions,
   fetchAdminDiscussionsCount,
   fetchAdminQuizAttempts,
@@ -42,24 +40,24 @@ import {
   fetchEnglishQuestions,
   fetchMaterials,
   fetchResources,
-  fetchTextbooks,
   fetchUploadHistory,
   logAdminAction,
   makeDocId,
   saveAiProviderConfig,
   saveBankQuestion,
   saveChallenge,
+  saveDedupExclusion,
   saveResource,
-  saveTextbook,
-  updateTextbookStatus,
 } from "../services/firestoreService";
 import { normalizeQuestionText } from "../utils/questionImport";
+import { analyzeImportBatch, auditQuestionBank, canonicalPairKey } from "../../shared/semanticDedup";
 import { CourseManagementPanel } from "./admin/CourseManagementPanel";
 import { EnglishQuestionBankPanel } from "./admin/EnglishQuestionBankPanel";
 import { MaterialsManagementPanel } from "./admin/MaterialsManagementPanel";
 import { BulkQuestionImportPanel } from "./admin/BulkQuestionImportPanel";
 import { ModerationPanel } from "./admin/ModerationPanel";
 import { AiProviderManagementPanel } from "./admin/AiProviderManagementPanel";
+import { QuestionQualityControlPanel } from "./admin/QuestionQualityControlPanel";
 import {
   Activity,
   AlertCircle,
@@ -118,6 +116,7 @@ type AdminSection =
   | "courses"
   | "questions"
   | "english"
+  | "quality-control"
   | "materials"
   | "students"
   | "exams"
@@ -156,7 +155,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [englishQuestions, setEnglishQuestions] = useState<EnglishQuestion[]>([]);
   const [materials, setMaterials] = useState<LearningMaterial[]>([]);
   const [uploadHistory, setUploadHistory] = useState<UploadHistoryRecord[]>([]);
-  const [textbooks, setTextbooks] = useState<TextbookRecord[]>([]);
   const [resources, setResources] = useState<AcademicResource[]>([]);
   const [challenges, setChallenges] = useState<ChallengeRecord[]>([]);
   const [allUsers, setAllUsers] = useState<any[]>([]);
@@ -182,6 +180,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // Question Bank sub-tabs & pagination
   const [qSubTab, setQSubTab] = useState<"list" | "add" | "bulk" | "duplicates">("list");
   const [qSearch, setQSearch] = useState("");
+  const [qPathwayFilter, setQPathwayFilter] = useState<"all" | "jamb" | "university" | "legacy">("all");
   const [qCourseFilter, setQCourseFilter] = useState("All");
   const [qStatusFilter, setQStatusFilter] = useState<ReviewStatus | "all">("all");
   const [qPage, setQPage] = useState(1);
@@ -205,19 +204,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [fOptD, setFOptD] = useState("");
   const [fCorrect, setFCorrect] = useState("A");
   const [fExplanation, setFExplanation] = useState("");
+  const [fLearningObjective, setFLearningObjective] = useState("");
   const [fDiagramUrl, setFDiagramUrl] = useState("");
   const [uploadingDiagram, setUploadingDiagram] = useState(false);
+  const [allowManualDupOverride, setAllowManualDupOverride] = useState(false);
 
-  // AI Content (Textbooks + Review Queue)
-  const [aiSubTab, setAiSubTab] = useState<"review" | "textbooks">("review");
+  // AI Content (Review Queue)
   const [reviewFilter, setReviewFilter] = useState<ReviewStatus | "all">("pending");
-  const [tbTitle, setTbTitle] = useState("");
-  const [tbAuthor, setTbAuthor] = useState("");
-  const [tbSubject, setTbSubject] = useState("");
-  const [tbCourse, setTbCourse] = useState("");
-  const [tbFile, setTbFile] = useState<File | null>(null);
-  const [jobState, setJobState] = useState<{ id: string; status: string; progress: number; message: string } | null>(null);
-  const pollRef = useRef<number | null>(null);
 
   // Resources & Challenges
   const [editingResId, setEditingResId] = useState<string | null>(null);
@@ -239,13 +232,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [cQuestionCount, setCQuestionCount] = useState(10);
   const [cXpReward, setCXpReward] = useState(100);
   const [cDurationMin, setCDurationMin] = useState(5);
-
-  const [editingTbId, setEditingTbId] = useState<string | null>(null);
-  const [editTbTitle, setEditTbTitle] = useState("");
-  const [editTbAuthor, setEditTbAuthor] = useState("");
-  const [editTbSubject, setEditTbSubject] = useState("");
-  const [editTbCourse, setEditTbCourse] = useState("");
-  const [confirmDeleteTbId, setConfirmDeleteTbId] = useState<string | null>(null);
 
   // Exam Settings
   const [cfgYear, setCfgYear] = useState<number>(jambConfig.examYear);
@@ -363,7 +349,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dbEng,
         dbMats,
         dbHist,
-        dbTbs,
         dbRes,
         dbCh,
         dbCfg,
@@ -376,11 +361,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dbDiscCnt,
       ] = await Promise.all([
         fetchCourses(true).catch(() => []),
-        fetchBankQuestions(true, 1000).catch(() => []),
-        fetchEnglishQuestions(true, 1000).catch(() => []),
+        fetchBankQuestions(true, 10000).catch(() => []),
+        fetchEnglishQuestions(true, 5000).catch(() => []),
         fetchMaterials(true).catch(() => []),
         fetchUploadHistory().catch(() => []),
-        fetchTextbooks(true).catch(() => []),
         fetchResources().catch(() => []),
         fetchChallenges(true).catch(() => []),
         fetchAiProviderConfig().catch(() => null),
@@ -398,7 +382,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setEnglishQuestions(dbEng);
       setMaterials(dbMats);
       setUploadHistory(dbHist);
-      setTextbooks(dbTbs);
       setResources(dbRes);
       setChallenges(dbCh);
       if (dbCfg) setAiCfg(dbCfg);
@@ -434,9 +417,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   useEffect(() => {
     loadAdminData();
-    return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
-    };
   }, [firebaseUser, isAdmin, isModerator]);
 
   // Strict RBAC gate
@@ -487,7 +467,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setFOptD("");
     setFCorrect("A");
     setFExplanation("");
+    setFLearningObjective("");
     setFDiagramUrl("");
+    setAllowManualDupOverride(false);
   };
 
   const startEditQ = (q: Question) => {
@@ -506,7 +488,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setFOptD(q.option_d);
     setFCorrect(q.correct_answer);
     setFExplanation(q.explanation || "");
+    setFLearningObjective(q.learningObjective || "");
     setFDiagramUrl(q.diagramUrl || "");
+    setAllowManualDupOverride(false);
     setSection("questions");
     setQSubTab("add");
   };
@@ -531,6 +515,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleSaveQ = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fQuestion.trim() || !firebaseUser) return;
+
+    if (
+      manualSemanticWarning?.bestMatch &&
+      ["exact", "near", "semantic", "template"].includes(manualSemanticWarning.classification) &&
+      !allowManualDupOverride
+    ) {
+      flash(
+        "err",
+        `Save blocked: detected ${manualSemanticWarning.classification} duplicate (${manualSemanticWarning.bestMatch.confidence}%) of "${manualSemanticWarning.bestMatch.matchedId}". Edit the question or check the override confirmation below.`
+      );
+      return;
+    }
+
     const course = courses.find((c) => c.id === fCourseId);
     const saved: Question = {
       id: editingQ?.id || makeDocId("q"),
@@ -551,9 +548,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       semester: course?.semester || fSemester,
       examCategory: fCategory,
       explanation: fExplanation.trim(),
+      learningObjective: fLearningObjective.trim() || undefined,
       diagramUrl: fDiagramUrl || undefined,
       sourceClassification: editingQ?.sourceClassification || "VERIFIED",
       reviewStatus: fStatus,
+      dedupStatus: allowManualDupOverride ? "kept_both" : editingQ?.dedupStatus,
       source: editingQ?.source || {
         title: course ? `${course.code} Question Bank` : "MedIQ Bank",
         author: user?.fullName || "Administrator",
@@ -565,6 +564,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     };
     try {
       await saveBankQuestion(saved, firebaseUser.uid);
+      if (allowManualDupOverride && manualSemanticWarning?.bestMatch?.matchedId) {
+        const matchedId = manualSemanticWarning.bestMatch.matchedId;
+        await saveDedupExclusion({
+          id: makeDocId("excl"),
+          pairKey: canonicalPairKey(saved.id, matchedId),
+          primaryId: matchedId,
+          secondaryId: saved.id,
+          decision: "kept_both",
+          reason: `Admin override during manual entry (${manualSemanticWarning.classification}, ${manualSemanticWarning.bestMatch.confidence}%)`,
+          primaryPreview: manualSemanticWarning.bestMatch.matchedQuestion.slice(0, 200),
+          secondaryPreview: saved.question.slice(0, 200),
+          createdBy: firebaseUser.uid,
+          createdByEmail: firebaseUser.email || undefined,
+          createdAt: new Date().toISOString(),
+        }).catch(() => undefined);
+      }
       await logAdminAction(
         firebaseUser.uid,
         firebaseUser.email || undefined,
@@ -601,6 +616,64 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleStatusQ = async (q: Question, status: ReviewStatus) => {
     if (!firebaseUser) return;
+    if (status === "published" || status === "approved") {
+      const activeOthers = questions
+        .filter(
+          (x) =>
+            x.id !== q.id &&
+            (x.reviewStatus === "published" || x.reviewStatus === "approved") &&
+            x.dedupStatus !== "archived_duplicate"
+        )
+        .map((x) => ({
+          id: x.id,
+          question: x.question,
+          option_a: x.option_a,
+          option_b: x.option_b,
+          option_c: x.option_c,
+          option_d: x.option_d,
+          correct_answer: x.correct_answer,
+          subject: x.subject,
+          topic: x.topic,
+          courseId: x.courseId,
+          courseCode: x.courseCode,
+          explanation: x.explanation,
+          learningObjective: x.learningObjective,
+          reviewStatus: x.reviewStatus,
+          bankScope: "course" as const,
+        }));
+      if (activeOthers.length > 0) {
+        const preCheck = analyzeImportBatch(
+          [
+            {
+              id: q.id,
+              rowNumber: 1,
+              question: q.question,
+              option_a: q.option_a,
+              option_b: q.option_b,
+              option_c: q.option_c,
+              option_d: q.option_d,
+              correct_answer: q.correct_answer,
+              subject: q.subject,
+              topic: q.topic,
+              courseId: q.courseId,
+              courseCode: q.courseCode,
+              explanation: q.explanation,
+              learningObjective: q.learningObjective,
+              bankScope: "course",
+            },
+          ],
+          activeOthers
+        );
+        const match = preCheck.results[0];
+        if (match && ["exact", "near", "semantic", "template"].includes(match.classification)) {
+          flash(
+            "err",
+            `Publish blocked: ${match.classification} duplicate (${match.bestMatch?.confidence ?? 0}% match) of already active question ${match.bestMatch?.matchedId}. Archive this copy or resolve in Quality Control instead.`
+          );
+          return;
+        }
+      }
+    }
     const updated = { ...q, reviewStatus: status, updatedAt: new Date().toISOString() };
     try {
       await saveBankQuestion(updated, firebaseUser.uid);
@@ -613,109 +686,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  // Textbook upload handler (fixed contentBase64 key matching server.ts!)
-  const handleTextbookUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!tbFile || !firebaseUser) {
-      flash("err", "Please select a PDF, DOCX, PPTX, or TXT file.");
-      return;
+
+
+  const classifyQuestionBankPathway = (q: Question): "jamb" | "university" | "legacy" => {
+    const cat = `${q.examCategory || ""} ${q.academicLevel || ""}`.toLowerCase();
+    if (cat.includes("jamb") || cat.includes("utme")) return "jamb";
+    if (
+      /\b(secondary\s*school|ss\s*[1-3]|waec|neco)\b/i.test(cat) &&
+      !cat.includes("university") &&
+      !q.courseCode
+    ) {
+      return "legacy";
     }
-    const ext = tbFile.name.split(".").pop()?.toLowerCase() || "";
-    if (!["pdf", "docx", "pptx", "txt"].includes(ext)) {
-      flash("err", "Unsupported format. Upload PDF, DOCX, PPTX, or TXT.");
-      return;
-    }
-    setJobState({ id: "", status: "uploading", progress: 10, message: "Reading textbook file..." });
-    try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const res = String(reader.result || "");
-          resolve(res.includes(",") ? res.split(",")[1] : res);
-        };
-        reader.onerror = () => reject(new Error("Could not read file."));
-        reader.readAsDataURL(tbFile);
-      });
-      const resp = await fetch("/api/textbooks/process", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: tbTitle.trim() || tbFile.name.replace(/\.[^.]+$/, ""),
-          author: tbAuthor.trim() || "Academic Author",
-          subject: tbSubject.trim() || "General",
-          course: tbCourse.trim() || tbSubject.trim() || "General",
-          fileName: tbFile.name,
-          fileType: ext,
-          contentBase64: base64,
-        }),
-      });
-      const json = await resp.json();
-      if (!resp.ok || !json.success || !json.jobId) {
-        throw new Error(json.error || "Failed to start textbook analysis.");
-      }
-      const jobId = json.jobId;
-      setJobState({ id: jobId, status: "processing", progress: 25, message: "Queued for AI extraction..." });
-      if (pollRef.current) window.clearInterval(pollRef.current);
-      pollRef.current = window.setInterval(async () => {
-        try {
-          const pollResp = await fetch(`/api/textbooks/status/${jobId}`);
-          const pollJson = await pollResp.json();
-          const job = pollJson?.job;
-          if (!job) return;
-          setJobState({ id: jobId, status: job.status, progress: job.progress || 50, message: job.message || "Processing..." });
-          if (job.status === "completed" && job.result) {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            const tbId = makeDocId("tb");
-            const rec: TextbookRecord = {
-              id: tbId,
-              title: job.result.title,
-              author: job.result.author,
-              subject: job.result.subject,
-              course: job.result.course,
-              fileName: job.result.fileName,
-              fileType: job.result.fileType,
-              status: "ready",
-              summary: job.result.summary || "",
-              chapterCount: (job.result.chapters || []).length,
-              extractedQuestionCount: (job.result.generatedQuestions || []).length,
-              keyDefinitions: job.result.keyDefinitions || [],
-              uploadedBy: firebaseUser.uid,
-              createdAt: new Date().toISOString(),
-            };
-            await saveTextbook(rec, job.result.chapters || []);
-            for (const gq of job.result.generatedQuestions || []) {
-              await saveBankQuestion({ ...gq, textbookId: tbId, reviewStatus: "pending" }, firebaseUser.uid);
-            }
-            await logAdminAction(firebaseUser.uid, firebaseUser.email || undefined, "UPLOAD_TEXTBOOK", rec.title);
-            setTextbooks((prev) => [rec, ...prev]);
-            setQuestions((prev) => [
-              ...(job.result.generatedQuestions || []).map((q: Question) => ({ ...q, textbookId: tbId })),
-              ...prev,
-            ]);
-            setTbTitle("");
-            setTbAuthor("");
-            setTbFile(null);
-            onQuestionsUpdated?.();
-            flash("ok", `Indexed "${rec.title}" (${rec.chapterCount} chapters, ${rec.extractedQuestionCount} pending questions).`);
-          } else if (job.status === "failed") {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            flash("err", job.error || "Textbook processing failed.");
-          }
-        } catch (err: any) {
-          if (pollRef.current) window.clearInterval(pollRef.current);
-          flash("err", err?.message || "Lost connection to processing job.");
-        }
-      }, 2500);
-    } catch (err: any) {
-      setJobState(null);
-      flash("err", err?.message || "Upload failed.");
-    }
+    return "university";
   };
+
+  const bankCounts = useMemo(() => {
+    let jamb = 0;
+    let university = 0;
+    let legacy = 0;
+    for (const q of questions) {
+      const p = classifyQuestionBankPathway(q);
+      if (p === "jamb") jamb++;
+      else if (p === "legacy") legacy++;
+      else university++;
+    }
+    return { all: questions.length, jamb, university, legacy };
+  }, [questions]);
 
   // Filtered Questions + Duplicate Detection
   const filteredQuestions = useMemo(() => {
     const s = qSearch.trim().toLowerCase();
     return questions.filter((q) => {
+      if (qPathwayFilter !== "all" && classifyQuestionBankPathway(q) !== qPathwayFilter) return false;
       if (qCourseFilter !== "All" && q.courseId !== qCourseFilter && q.courseCode !== qCourseFilter && q.subject !== qCourseFilter) return false;
       if (qStatusFilter !== "all" && (q.reviewStatus || "published") !== qStatusFilter) return false;
       if (!s) return true;
@@ -726,11 +729,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         (q.subject || "").toLowerCase().includes(s)
       );
     });
-  }, [questions, qSearch, qCourseFilter, qStatusFilter]);
+  }, [questions, qPathwayFilter, qSearch, qCourseFilter, qStatusFilter]);
 
   const duplicateGroups = useMemo(() => {
     const map = new Map<string, Question[]>();
     for (const q of questions) {
+      if (q.reviewStatus === "archived" || q.dedupStatus === "archived_duplicate") continue;
       const fp = normalizeQuestionText(q.question);
       if (!fp) continue;
       const list = map.get(fp) || [];
@@ -739,6 +743,105 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
     return Array.from(map.values()).filter((g) => g.length > 1);
   }, [questions]);
+
+  const semanticDupSummary = useMemo(() => {
+    const active = [
+      ...questions
+        .filter((q) => q.reviewStatus !== "archived" && q.dedupStatus !== "archived_duplicate")
+        .map((q) => ({
+          id: q.id,
+          question: q.question,
+          option_a: q.option_a,
+          option_b: q.option_b,
+          option_c: q.option_c,
+          option_d: q.option_d,
+          correct_answer: q.correct_answer,
+          subject: q.subject,
+          topic: q.topic,
+          courseId: q.courseId,
+          courseCode: q.courseCode,
+          explanation: q.explanation,
+          learningObjective: q.learningObjective,
+          reviewStatus: q.reviewStatus,
+          bankScope: "course" as const,
+        })),
+      ...englishQuestions
+        .filter((q) => q.reviewStatus !== "archived" && q.dedupStatus !== "archived_duplicate")
+        .map((q) => ({
+          id: q.id,
+          question: q.question,
+          passage: q.passage,
+          option_a: q.option_a,
+          option_b: q.option_b,
+          option_c: q.option_c,
+          option_d: q.option_d,
+          correct_answer: q.correct_answer,
+          subject: "Use of English",
+          topic: q.topic,
+          explanation: q.explanation,
+          reviewStatus: q.reviewStatus,
+          bankScope: "english" as const,
+        })),
+    ];
+    if (active.length === 0) return { pairCount: 0, clusterCount: 0 };
+    const r = auditQuestionBank(active);
+    return { pairCount: r.pairs.length, clusterCount: r.clusterCount };
+  }, [questions, englishQuestions]);
+
+  const manualSemanticWarning = useMemo(() => {
+    const stem = fQuestion.trim();
+    if (stem.length < 15) return null;
+    const active = questions
+      .filter(
+        (q) =>
+          q.id !== editingQ?.id &&
+          q.reviewStatus !== "archived" &&
+          q.dedupStatus !== "archived_duplicate"
+      )
+      .map((q) => ({
+        id: q.id,
+        question: q.question,
+        option_a: q.option_a,
+        option_b: q.option_b,
+        option_c: q.option_c,
+        option_d: q.option_d,
+        correct_answer: q.correct_answer,
+        subject: q.subject,
+        topic: q.topic,
+        courseId: q.courseId,
+        courseCode: q.courseCode,
+        explanation: q.explanation,
+        learningObjective: q.learningObjective,
+        bankScope: "course" as const,
+      }));
+    if (active.length === 0) return null;
+    const res = analyzeImportBatch(
+      [
+        {
+          id: "__manual_draft__",
+          rowNumber: 1,
+          question: stem,
+          option_a: fOptA,
+          option_b: fOptB,
+          option_c: fOptC,
+          option_d: fOptD,
+          correct_answer: fCorrect,
+          topic: fTopic,
+          subject: courses.find((c) => c.id === fCourseId)?.title || fCategory,
+          courseCode: courses.find((c) => c.id === fCourseId)?.code,
+          explanation: fExplanation,
+          learningObjective: fLearningObjective,
+          bankScope: "course",
+        },
+      ],
+      active
+    );
+    const match = res.results[0];
+    if (!match || match.classification === "new" || match.classification === "legitimate_variation") {
+      return null;
+    }
+    return match;
+  }, [fQuestion, fOptA, fOptB, fOptC, fOptD, fCorrect, fTopic, fCourseId, fCategory, fExplanation, fLearningObjective, editingQ, questions, courses]);
 
   const qTotalPages = Math.max(1, Math.ceil(filteredQuestions.length / qPageSize));
   const qPageItems = filteredQuestions.slice((qPage - 1) * qPageSize, qPage * qPageSize);
@@ -768,6 +871,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     { id: "courses", label: "Course Management", icon: <GraduationCap className="w-4 h-4" />, badge: courses.length, adminOnly: true },
     { id: "questions", label: "Question Bank", icon: <ClipboardCheck className="w-4 h-4" />, badge: questions.length, adminOnly: true },
     { id: "english", label: "English Question Bank", icon: <BookMarked className="w-4 h-4" />, badge: englishQuestions.length, adminOnly: true },
+    { id: "quality-control", label: "Question Bank Quality Control", icon: <CopyCheck className="w-4 h-4" />, badge: semanticDupSummary.pairCount || undefined, adminOnly: true },
     { id: "materials", label: "Digital Library", icon: <FileText className="w-4 h-4" />, badge: materials.length, adminOnly: true },
     { id: "students", label: "Student Management", icon: <Users className="w-4 h-4" />, badge: allUsers.length, adminOnly: true },
     { id: "exams", label: "Examination Management", icon: <Award className="w-4 h-4" />, adminOnly: true },
@@ -866,9 +970,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     { label: "Course Questions", val: questions.length, sub: `${pendingCount} pending`, tab: "questions" as AdminSection },
                     { label: "English Questions", val: englishQuestions.length, sub: "Independent bank", tab: "english" as AdminSection },
                     { label: "Materials", val: materials.length, sub: "Persistent files", tab: "materials" as AdminSection },
-                    { label: "Indexed Textbooks", val: textbooks.length, sub: "AI analyzed", tab: "ai-content" as AdminSection },
                     { label: "Registered Users", val: allUsers.length, sub: "Accounts", tab: "students" as AdminSection },
-                    { label: "Duplicates Found", val: duplicateGroups.length, sub: "Needs check", tab: "questions" as AdminSection },
+                    {
+                      label: "Quality Control Pairs",
+                      val: semanticDupSummary.pairCount,
+                      sub: `${semanticDupSummary.clusterCount} clusters · ${duplicateGroups.length} exact`,
+                      tab: "quality-control" as AdminSection,
+                    },
                     { label: "Bulk Imports", val: uploadHistory.length, sub: "Audit records", tab: "questions" as AdminSection },
                   ].map((kpi) => (
                     <button
@@ -965,6 +1073,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                 {qSubTab === "list" && (
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                      {(
+                        [
+                          { id: "all", label: `All Banks (${bankCounts.all})` },
+                          { id: "jamb", label: `JAMB / UTME (${bankCounts.jamb})` },
+                          { id: "university", label: `University (${bankCounts.university})` },
+                          ...(bankCounts.legacy > 0
+                            ? [{ id: "legacy" as const, label: `Legacy Retained (${bankCounts.legacy})` }]
+                            : []),
+                        ] as { id: "all" | "jamb" | "university" | "legacy"; label: string }[]
+                      ).map((bt) => (
+                        <button
+                          key={bt.id}
+                          type="button"
+                          onClick={() => { setQPathwayFilter(bt.id); setQPage(1); }}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            qPathwayFilter === bt.id
+                              ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100"
+                              : "bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-500"
+                          }`}
+                        >
+                          {bt.label}
+                        </button>
+                      ))}
+                    </div>
                     <div className="flex flex-col sm:flex-row gap-2.5">
                       <div className="relative flex-1">
                         <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
@@ -1134,7 +1267,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleDiagramUpload(f); }} />
                       </label>
                     </div>
+                    <input value={fLearningObjective} onChange={(e) => setFLearningObjective(e.target.value)} placeholder="Optional learning objective (e.g. Explain how directional selection alters beak depth in Darwin's finches)" className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                     <textarea rows={2} value={fExplanation} onChange={(e) => setFExplanation(e.target.value)} placeholder="Detailed explanation for students..." className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                    {manualSemanticWarning?.bestMatch && (
+                      <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold flex items-center gap-1.5">
+                            <ShieldAlert className="w-4 h-4 text-amber-600" />
+                            Possible {manualSemanticWarning.classification.replace(/_/g, " ")} detected ({manualSemanticWarning.bestMatch.confidence}%)
+                          </span>
+                          <span className="text-[10px] font-mono">{manualSemanticWarning.bestMatch.matchedId}</span>
+                        </div>
+                        <p className="text-[11px]">{manualSemanticWarning.bestMatch.matchedQuestion}</p>
+                        <p className="text-[10px] opacity-80">
+                          {manualSemanticWarning.bestMatch.reasons.join(" • ")}
+                        </p>
+                        {["exact", "near", "semantic", "template"].includes(manualSemanticWarning.classification) && (
+                          <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowManualDupOverride}
+                              onChange={(e) => setAllowManualDupOverride(e.target.checked)}
+                            />
+                            <span>I reviewed the existing question and confirm this should still be saved (override duplicate guard).</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
                     <button type="submit" className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold">
                       {editingQ ? "Update Question" : fStatus === "draft" ? "Save Draft" : "Save & Publish Question"}
                     </button>
@@ -1160,11 +1319,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                 {qSubTab === "duplicates" && (
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-                    <h3 className="text-sm font-bold flex items-center gap-2">
-                      <CopyCheck className="w-4 h-4 text-amber-600" /> Detected Duplicate Questions ({duplicateGroups.length})
-                    </h3>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold flex items-center gap-2">
+                          <CopyCheck className="w-4 h-4 text-amber-600" /> Exact & Semantic Duplicates ({semanticDupSummary.pairCount} candidate pairs)
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Use Question Bank Quality Control for 5-level semantic, template, and near-duplicate comparison, safe archival, metadata merge, and rollback.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSection("quality-control")}
+                        className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold shrink-0 flex items-center gap-1.5"
+                      >
+                        <ShieldCheck className="w-4 h-4" /> Open Quality Control Console
+                      </button>
+                    </div>
                     {duplicateGroups.length === 0 ? (
-                      <p className="py-8 text-center text-slate-500">No duplicate questions detected in the course bank.</p>
+                      <p className="py-6 text-center text-slate-500">
+                        No exact normalized duplicate stems in the active course bank. Check Quality Control for paraphrased, semantic, or template clones.
+                      </p>
                     ) : (
                       duplicateGroups.map((group, gi) => (
                         <div key={gi} className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 space-y-2">
@@ -1173,7 +1348,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             {group.map((dup) => (
                               <div key={dup.id} className="flex items-center justify-between text-[11px] bg-white/80 dark:bg-slate-900 px-3 py-1.5 rounded-lg">
                                 <span>{dup.courseCode || dup.subject} • {dup.reviewStatus} • {dup.id}</span>
-                                <button onClick={() => handleDeleteQ(dup.id)} className="text-rose-600 font-semibold">Delete copy</button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusQ(dup, "archived")}
+                                  className="text-amber-700 dark:text-amber-400 font-semibold"
+                                >
+                                  Archive copy safely
+                                </button>
                               </div>
                             ))}
                           </div>
@@ -1196,6 +1377,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 onHistoryAdded={(h) => setUploadHistory((prev) => [h, ...prev])}
                 onFlash={flash}
                 onSyncGlobal={onQuestionsUpdated}
+              />
+            )}
+
+            {/* 4B. QUESTION BANK QUALITY CONTROL */}
+            {section === "quality-control" && firebaseUser && (
+              <QuestionQualityControlPanel
+                questions={questions}
+                englishQuestions={englishQuestions}
+                courses={courses}
+                adminUid={firebaseUser.uid}
+                adminEmail={firebaseUser.email || undefined}
+                onQuestionsChange={setQuestions}
+                onEnglishQuestionsChange={setEnglishQuestions}
+                onSyncGlobal={onQuestionsUpdated}
+                onFlash={flash}
               />
             )}
 
@@ -1886,213 +2082,50 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             )}
 
-            {/* 9. AI CONTENT MANAGEMENT (Review Queue + Textbooks) */}
+            {/* 9. AI CONTENT MANAGEMENT (Review Queue) */}
             {section === "ai-content" && (
               <div className="space-y-4 text-xs">
-                <div className="flex gap-2">
-                  <button onClick={() => setAiSubTab("review")} className={`px-3.5 py-2 rounded-xl border font-semibold ${aiSubTab === "review" ? "bg-teal-600 text-white border-teal-600" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"}`}>
-                    Question Review Queue ({pendingCount})
-                  </button>
-                  <button onClick={() => setAiSubTab("textbooks")} className={`px-3.5 py-2 rounded-xl border font-semibold ${aiSubTab === "textbooks" ? "bg-teal-600 text-white border-teal-600" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"}`}>
-                    AI Textbook Analyzer ({textbooks.length})
-                  </button>
-                </div>
-
-                {aiSubTab === "review" && (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-                    <div className="flex flex-wrap gap-2">
-                      {(["pending", "draft", "approved", "published", "rejected", "archived", "all"] as const).map((st) => (
-                        <button
-                          key={st}
-                          onClick={() => setReviewFilter(st)}
-                          className={`px-3 py-1.5 rounded-lg border capitalize font-semibold ${
-                            reviewFilter === st ? "bg-slate-900 text-white dark:bg-teal-600 border-transparent" : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
-                          }`}
-                        >
-                          {st}
-                        </button>
-                      ))}
-                    </div>
-                    {reviewList.length === 0 ? (
-                      <p className="py-8 text-center text-slate-500">No questions in "{reviewFilter}" status.</p>
-                    ) : (
-                      <div className="space-y-3">
-                        {reviewList.map((q) => (
-                          <div key={q.id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
-                            <div className="flex justify-between gap-2">
-                              <span className="font-semibold text-teal-600">{q.courseCode || q.subject} • {q.topic} • {q.sourceClassification}</span>
-                              <span className="uppercase text-[10px] font-bold text-slate-500">{q.reviewStatus}</span>
-                            </div>
-                            <p className="font-semibold text-sm text-slate-900 dark:text-white">{q.question}</p>
-                            <p className="text-slate-600 dark:text-slate-300">Ans: <strong className="font-mono">{q.correct_answer}</strong> — {q.explanation}</p>
-                            <div className="flex flex-wrap gap-2">
-                              <button onClick={() => handleStatusQ(q, "published")} className="px-3 py-1 rounded-lg bg-teal-600 text-white font-semibold">Publish</button>
-                              <button onClick={() => handleStatusQ(q, "approved")} className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold">Approve</button>
-                              <button onClick={() => startEditQ(q)} className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold">Edit</button>
-                              <button onClick={() => handleStatusQ(q, "rejected")} className="px-3 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 font-semibold flex items-center gap-1"><XCircle className="w-3.5 h-3.5" /> Reject</button>
-                              <button onClick={() => handleStatusQ(q, "archived")} className="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 font-semibold flex items-center gap-1"><Archive className="w-3.5 h-3.5" /> Archive</button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-sm text-slate-900 dark:text-white">Question Review Queue ({pendingCount})</h3>
                   </div>
-                )}
-
-                {aiSubTab === "textbooks" && (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                    <form onSubmit={handleTextbookUpload} className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 h-fit">
-                      <h3 className="text-sm font-bold flex items-center gap-2"><Upload className="w-4 h-4 text-teal-600" /> Analyze Textbook with Gemini</h3>
-                      <input value={tbTitle} onChange={(e) => setTbTitle(e.target.value)} placeholder="Textbook Title" className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                      <input value={tbAuthor} onChange={(e) => setTbAuthor(e.target.value)} placeholder="Author / Edition" className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                      <div className="grid grid-cols-2 gap-2">
-                        <input value={tbSubject} onChange={(e) => setTbSubject(e.target.value)} placeholder="Subject" className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                        <input value={tbCourse} onChange={(e) => setTbCourse(e.target.value)} placeholder="Course Code (e.g. BIO101)" className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                      </div>
-                      <input type="file" accept=".pdf,.docx,.pptx,.txt" onChange={(e) => setTbFile(e.target.files?.[0] || null)} className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-teal-600 file:text-white file:font-semibold" />
-                      <button type="submit" disabled={Boolean(jobState && ["uploading", "processing", "extracting", "structuring", "extracting_questions"].includes(jobState.status))} className="w-full py-2.5 rounded-xl bg-teal-600 text-white font-semibold disabled:opacity-60">
-                        Analyze & Index Textbook
+                  <div className="flex flex-wrap gap-2">
+                    {(["pending", "draft", "approved", "published", "rejected", "archived", "all"] as const).map((st) => (
+                      <button
+                        key={st}
+                        onClick={() => setReviewFilter(st)}
+                        className={`px-3 py-1.5 rounded-lg border capitalize font-semibold ${
+                          reviewFilter === st ? "bg-slate-900 text-white dark:bg-teal-600 border-transparent" : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+                        {st}
                       </button>
-                      {jobState && (
-                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1.5">
-                          <div className="flex justify-between font-semibold"><span className="capitalize">{jobState.status}</span><span>{jobState.progress}%</span></div>
-                          <div className="h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden"><div className="h-full bg-teal-600 transition-all" style={{ width: `${jobState.progress}%` }} /></div>
-                          <p className="text-[11px] text-slate-500">{jobState.message}</p>
-                        </div>
-                      )}
-                    </form>
-                    <div className="lg:col-span-7 space-y-3">
-                      {textbooks.map((tb) => (
-                        <div key={tb.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
-                          {editingTbId === tb.id ? (
-                            <div className="space-y-2">
-                              <input value={editTbTitle} onChange={(e) => setEditTbTitle(e.target.value)} placeholder="Title" className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                              <input value={editTbAuthor} onChange={(e) => setEditTbAuthor(e.target.value)} placeholder="Author" className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                              <div className="grid grid-cols-2 gap-2">
-                                <input value={editTbSubject} onChange={(e) => setEditTbSubject(e.target.value)} placeholder="Subject" className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                                <input value={editTbCourse} onChange={(e) => setEditTbCourse(e.target.value)} placeholder="Course Code" className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                              </div>
-                              <div className="flex gap-2">
-                                <button
-                                  onClick={async () => {
-                                    if (!editTbTitle.trim()) return;
-                                    const updated: TextbookRecord = {
-                                      ...tb,
-                                      title: editTbTitle.trim(),
-                                      author: editTbAuthor.trim(),
-                                      subject: editTbSubject.trim(),
-                                      course: editTbCourse.trim(),
-                                    };
-                                    await saveTextbook(updated);
-                                    if (firebaseUser) {
-                                      await logAdminAction(
-                                        firebaseUser.uid,
-                                        firebaseUser.email || undefined,
-                                        "EDIT_TEXTBOOK",
-                                        tb.id,
-                                        tb.title,
-                                        updated.title
-                                      );
-                                    }
-                                    setTextbooks((p) => p.map((x) => (x.id === tb.id ? updated : x)));
-                                    setEditingTbId(null);
-                                    flash("ok", "Textbook updated.");
-                                  }}
-                                  className="px-3 py-1.5 rounded-lg bg-teal-600 text-white font-semibold"
-                                >
-                                  Save
-                                </button>
-                                <button onClick={() => setEditingTbId(null)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold">
-                                  Cancel
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="text-[10px] font-bold uppercase text-teal-600">{tb.course || tb.subject} • {tb.status}</p>
-                                <h4 className="font-bold text-sm truncate">{tb.title}</h4>
-                                <p className="text-[11px] text-slate-500">{tb.author ? `${tb.author} • ` : ""}{tb.chapterCount} chapters • {tb.extractedQuestionCount} extracted Qs</p>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {confirmDeleteTbId === tb.id ? (
-                                  <>
-                                    <button
-                                      onClick={async () => {
-                                        await deleteTextbook(tb.id);
-                                        if (firebaseUser) {
-                                          await logAdminAction(
-                                            firebaseUser.uid,
-                                            firebaseUser.email || undefined,
-                                            "DELETE_TEXTBOOK",
-                                            tb.id,
-                                            tb.title
-                                          );
-                                        }
-                                        setTextbooks((p) => p.filter((x) => x.id !== tb.id));
-                                        setConfirmDeleteTbId(null);
-                                        flash("ok", "Textbook deleted.");
-                                      }}
-                                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold"
-                                    >
-                                      Delete
-                                    </button>
-                                    <button onClick={() => setConfirmDeleteTbId(null)} className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700">
-                                      Cancel
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <button
-                                      onClick={() => {
-                                        setEditingTbId(tb.id);
-                                        setEditTbTitle(tb.title);
-                                        setEditTbAuthor(tb.author || "");
-                                        setEditTbSubject(tb.subject || "");
-                                        setEditTbCourse(tb.course || "");
-                                      }}
-                                      className="p-1.5 rounded-lg text-slate-500 hover:text-teal-600"
-                                      title="Edit textbook"
-                                    >
-                                      <Edit className="w-4 h-4" />
-                                    </button>
-                                    <button
-                                      onClick={async () => {
-                                        const next = tb.status === "archived" ? "ready" : "archived";
-                                        await updateTextbookStatus(tb.id, next);
-                                        if (firebaseUser) {
-                                          await logAdminAction(
-                                            firebaseUser.uid,
-                                            firebaseUser.email || undefined,
-                                            next === "archived" ? "ARCHIVE_TEXTBOOK" : "RESTORE_TEXTBOOK",
-                                            tb.id,
-                                            tb.status,
-                                            next
-                                          );
-                                        }
-                                        setTextbooks((p) => p.map((x) => (x.id === tb.id ? { ...x, status: next } : x)));
-                                      }}
-                                      className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold"
-                                    >
-                                      {tb.status === "archived" ? "Restore" : "Archive"}
-                                    </button>
-                                    <button
-                                      onClick={() => setConfirmDeleteTbId(tb.id)}
-                                      className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600"
-                                      title="Delete textbook"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          )}
+                    ))}
+                  </div>
+                  {reviewList.length === 0 ? (
+                    <p className="py-8 text-center text-slate-500">No questions in "{reviewFilter}" status.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {reviewList.map((q) => (
+                        <div key={q.id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-semibold text-teal-600">{q.courseCode || q.subject} • {q.topic} • {q.sourceClassification}</span>
+                            <span className="uppercase text-[10px] font-bold text-slate-500">{q.reviewStatus}</span>
+                          </div>
+                          <p className="font-semibold text-sm text-slate-900 dark:text-white">{q.question}</p>
+                          <p className="text-slate-600 dark:text-slate-300">Ans: <strong className="font-mono">{q.correct_answer}</strong> — {q.explanation}</p>
+                          <div className="flex flex-wrap gap-2">
+                            <button onClick={() => handleStatusQ(q, "published")} className="px-3 py-1 rounded-lg bg-teal-600 text-white font-semibold">Publish</button>
+                            <button onClick={() => handleStatusQ(q, "approved")} className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold">Approve</button>
+                            <button onClick={() => startEditQ(q)} className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold">Edit</button>
+                            <button onClick={() => handleStatusQ(q, "rejected")} className="px-3 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 font-semibold flex items-center gap-1"><XCircle className="w-3.5 h-3.5" /> Reject</button>
+                            <button onClick={() => handleStatusQ(q, "archived")} className="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 font-semibold flex items-center gap-1"><Archive className="w-3.5 h-3.5" /> Archive</button>
+                          </div>
                         </div>
                       ))}
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )}
 

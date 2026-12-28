@@ -48,10 +48,12 @@ import {
   resolveProviderApiKey,
   saveEngineSettings,
   saveOrUpdateProvider,
+  setProviderLastError,
   setProviderLastTest,
   suspendProviderForPricingRisk,
   toSafeProviderView,
 } from "./ai/store";
+import { redactSecretFromText } from "./ai/security";
 
 export { FREE_ONLY_MODE, MONTHLY_EXPENDITURE_NAIRA, ALL_AI_TASKS, getEngineSettings };
 
@@ -189,7 +191,7 @@ export function getCachedResult<T>(key: string): { value: T; providerId: string;
   scheduleCacheFlush();
   return {
     value: entry.value as T,
-    providerId: entry.providerId || "gemini",
+    providerId: entry.providerId || "unknown",
     model: entry.model,
     createdAt: entry.createdAt,
   };
@@ -345,7 +347,9 @@ function parseRetryDelayMs(retryStr: string | null): number {
 export function isModelCoolingDown(keyOrModel: string): boolean {
   const now = Date.now();
   if ((modelCooldownUntil.get(keyOrModel) || 0) > now) return true;
-  if ((modelCooldownUntil.get(cooldownKey("gemini", keyOrModel)) || 0) > now) return true;
+  for (const [k, until] of modelCooldownUntil.entries()) {
+    if (until > now && (k === keyOrModel || k.endsWith(`:${keyOrModel}`))) return true;
+  }
   return false;
 }
 
@@ -355,7 +359,9 @@ export function clearModelCooldown(key?: string) {
     return;
   }
   modelCooldownUntil.delete(key);
-  modelCooldownUntil.delete(cooldownKey("gemini", key));
+  for (const k of Array.from(modelCooldownUntil.keys())) {
+    if (k.endsWith(`:${key}`)) modelCooldownUntil.delete(k);
+  }
 }
 
 function isProviderWithinRpm(provider: StoredProviderConfig): boolean {
@@ -424,6 +430,39 @@ function providerSupportsCapabilities(provider: StoredProviderConfig, modelId: s
   return true;
 }
 
+let roundRobinCursor = 0;
+
+function findProviderRouteForModel(modelId: string): TaskRoute | undefined {
+  const clean = String(modelId || "").trim();
+  if (!clean) return undefined;
+  for (const p of getStoredProviders()) {
+    if (p.providerTier !== "primary" || p.deferred) continue;
+    if (p.models.some((m) => m.id === clean)) {
+      return { providerId: p.id, model: clean };
+    }
+  }
+  return undefined;
+}
+
+function getProviderRemainingQuotaRatio(provider: StoredProviderConfig): number {
+  const day = getOrCreateToday();
+  const month = getMonthTotals();
+  const pb = day.byProvider?.[provider.id];
+  const reqToday = pb?.requests || 0;
+  const reqMonth = month.requestsByProvider?.[provider.id] || 0;
+  const ratios: number[] = [];
+  if (provider.freeLimits.dailyRequests !== null && provider.freeLimits.dailyRequests > 0) {
+    ratios.push(Math.max(0, (provider.freeLimits.dailyRequests - reqToday) / provider.freeLimits.dailyRequests));
+  }
+  if (provider.freeLimits.monthlyRequests !== null && provider.freeLimits.monthlyRequests > 0) {
+    ratios.push(Math.max(0, (provider.freeLimits.monthlyRequests - reqMonth) / provider.freeLimits.monthlyRequests));
+  }
+  if (provider.freeLimits.dailyNeurons !== undefined && provider.freeLimits.dailyNeurons !== null && provider.freeLimits.dailyNeurons > 0) {
+    ratios.push(Math.max(0, (provider.freeLimits.dailyNeurons - (pb?.neuronsUsed || 0)) / provider.freeLimits.dailyNeurons));
+  }
+  return ratios.length > 0 ? Math.min(...ratios) : 1;
+}
+
 function buildCandidateRoutes(
   task: AiTaskKey,
   req: AiUnifiedRequest,
@@ -444,6 +483,17 @@ function buildCandidateRoutes(
     orderedRoutes.push(fb);
   }
 
+  // Equal eligibility: automatically append any other enabled approved provider & its capable models
+  // so no configured provider is ever silently skipped from fallback.
+  for (const p of getStoredProviders()) {
+    if (environment === "production" && (p.providerTier !== "primary" || p.deferred)) continue;
+    if (!p.enabled) continue;
+    orderedRoutes.push({ providerId: p.id, model: p.defaultModel });
+    for (const m of p.models) {
+      orderedRoutes.push({ providerId: p.id, model: m.id });
+    }
+  }
+
   const seen = new Set<string>();
   const ready: { provider: StoredProviderConfig; apiKey: string; model: string }[] = [];
   const now = Date.now();
@@ -460,7 +510,7 @@ function buildCandidateRoutes(
     if (!provider || !provider.enabled) continue;
     if (isPrivateTask && !provider.allowPrivateTasks) continue;
 
-    // Hard zero-payment & environment-eligibility gate (production strictly blocks dev_testing & deferred)
+    // Hard zero-payment & environment-eligibility gate
     const eligibility = checkFreeModelEligibility(provider, route.model, { environment });
     if (!eligibility.allowed) {
       if (eligibility.suspendProvider) {
@@ -469,7 +519,7 @@ function buildCandidateRoutes(
       continue;
     }
 
-    // Credentials check (Account ID for Cloudflare; no key needed for local Ollama)
+    // Credentials check (each provider strictly uses its own key; Cloudflare also requires Account ID)
     if (provider.requiresAccountId && !resolveProviderAccountId(provider)) continue;
     const keyInfo = resolveProviderApiKey(provider);
     if (!keyInfo.apiKey) continue;
@@ -486,7 +536,62 @@ function buildCandidateRoutes(
     ready.push({ provider, apiKey: keyInfo.apiKey, model: route.model });
   }
 
-  return ready;
+  if (ready.length <= 1) return ready;
+
+  // Keep an explicit caller override first, then apply the selected equal-treatment routing strategy
+  const hasExplicitOverride = Boolean(
+    preferredOverride &&
+      ready[0].provider.id === preferredOverride.providerId &&
+      ready[0].model === preferredOverride.model
+  );
+  const pinned = hasExplicitOverride ? [ready[0]] : [];
+  const pool = hasExplicitOverride ? ready.slice(1) : ready;
+
+  // Pick one primary candidate per provider for fair rotation/ranking, keeping secondary models as fallback
+  const primaryPerProvider: typeof pool = [];
+  const secondaryModels: typeof pool = [];
+  const seenProviders = new Set<string>();
+  for (const c of pool) {
+    if (!seenProviders.has(c.provider.id)) {
+      seenProviders.add(c.provider.id);
+      primaryPerProvider.push(c);
+    } else {
+      secondaryModels.push(c);
+    }
+  }
+
+  const strategy = settings.routingStrategy || "priority";
+  if (strategy === "availability" && primaryPerProvider.length > 1) {
+    const today = getOrCreateToday();
+    primaryPerProvider.sort((a, b) => {
+      const aErr = a.provider.lastError ? 1 : 0;
+      const bErr = b.provider.lastError ? 1 : 0;
+      if (aErr !== bErr) return aErr - bErr;
+
+      const aRatio = getProviderRemainingQuotaRatio(a.provider);
+      const bRatio = getProviderRemainingQuotaRatio(b.provider);
+      if (Math.abs(aRatio - bRatio) > 0.05) return bRatio - aRatio;
+
+      const ab = today.byProvider?.[a.provider.id];
+      const bb = today.byProvider?.[b.provider.id];
+      const aLat = ab && ab.latencySamples > 0 ? ab.totalLatencyMs / ab.latencySamples : 1000;
+      const bLat = bb && bb.latencySamples > 0 ? bb.totalLatencyMs / bb.latencySamples : 1000;
+      return aLat - bLat;
+    });
+    return [...pinned, ...primaryPerProvider, ...secondaryModels];
+  }
+
+  if (strategy === "round_robin" && primaryPerProvider.length > 1) {
+    const offset = roundRobinCursor % primaryPerProvider.length;
+    roundRobinCursor = (roundRobinCursor + 1) % 1_000_000;
+    const rotated = [
+      ...primaryPerProvider.slice(offset),
+      ...primaryPerProvider.slice(0, offset),
+    ];
+    return [...pinned, ...rotated, ...secondaryModels];
+  }
+
+  return [...pinned, ...pool];
 }
 
 // ==========================================
@@ -585,7 +690,7 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
     const override: TaskRoute | undefined =
       opts.preferredRouteOverride ||
       (opts.preferredModelOverride
-        ? { providerId: "gemini", model: opts.preferredModelOverride }
+        ? findProviderRouteForModel(opts.preferredModelOverride)
         : undefined);
 
     const candidates = buildCandidateRoutes(opts.feature, baseReq, override, executionEnv);
@@ -640,6 +745,7 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
             outputTokens: response.outputTokens,
             neuronsUsed,
           });
+          setProviderLastError(provider.id, null);
 
           const steps =
             response.rawSteps && response.rawSteps.length > 0
@@ -696,8 +802,12 @@ export async function executeAiInteraction(opts: ExecuteAiOptions): Promise<Exec
             continue;
           }
 
-          const errText = err?.message || `${provider.displayName} (${model}) failed.`;
+          const errText = redactSecretFromText(
+            err?.message || `${provider.displayName} (${model}) failed.`,
+            apiKey
+          );
           errors.push(`${provider.displayName}/${model}`);
+          setProviderLastError(provider.id, errText);
 
           if (isRL) {
             const delayStr = extractRetryDelay(err);
@@ -797,7 +907,7 @@ export async function adminUpsertProvider(input: {
   if (!existing) {
     return {
       ok: false,
-      error: `Provider "${rawId}" is not one of the 9 approved free-only providers.`,
+      error: `Provider "${rawId}" is not a recognized built-in provider.`,
     };
   }
 
@@ -1288,7 +1398,161 @@ export async function refreshProviderModelsAndPricing(providerId: string): Promi
     }
   }
 
-  // Groq / SambaNova / NVIDIA / Z.AI: live /models availability check when key exists
+  // Google Gemini: live model availability via x-goog-api-key header (never in query string)
+  if (provider.id === "gemini" && keyInfo.apiKey) {
+    try {
+      const resp = await safeFetchJson(
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        { method: "GET", headers: { "x-goog-api-key": keyInfo.apiKey } },
+        10_000,
+        "generativelanguage.googleapis.com"
+      );
+      if (!resp.ok || !Array.isArray(resp.json?.models)) {
+        return {
+          ok: false,
+          providerId,
+          checkedAt,
+          message: `Google Gemini /models returned HTTP ${resp.status}.`,
+          verifiedFreeModels: [],
+          blockedPaidModels: [],
+          unverifiedModels: [],
+        };
+      }
+      const liveIds = new Set<string>(
+        resp.json.models
+          .map((m: any) => String(m?.name || "").replace(/^models\//, "").trim())
+          .filter(Boolean)
+      );
+      const verified = provider.models.filter((m) => liveIds.has(m.id) && m.freeStatus === "verified_free").map((m) => m.id);
+      const unverified = provider.models.filter((m) => liveIds.has(m.id) && m.freeStatus !== "verified_free").map((m) => m.id);
+      const missing = provider.models.filter((m) => !liveIds.has(m.id)).map((m) => m.id);
+      saveOrUpdateProvider({ id: provider.id, lastPricingCheckAt: checkedAt });
+      return {
+        ok: true,
+        providerId,
+        checkedAt,
+        message: `Checked ${liveIds.size} live model(s) on Google Gemini. ${verified.length} verified free, ${unverified.length} unverified${
+          missing.length ? `, ${missing.length} configured model(s) not listed on your key.` : "."
+        }`,
+        verifiedFreeModels: verified,
+        blockedPaidModels: missing,
+        unverifiedModels: unverified,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        providerId,
+        checkedAt,
+        message: redactSecretFromText(err?.message || "Could not refresh Google Gemini models.", keyInfo.apiKey),
+        verifiedFreeModels: [],
+        blockedPaidModels: [],
+        unverifiedModels: [],
+      };
+    }
+  }
+
+  // Cohere: live model availability via /v1/models
+  if (provider.id === "cohere" && keyInfo.apiKey) {
+    try {
+      const resp = await safeFetchJson(
+        "https://api.cohere.com/v1/models",
+        { method: "GET", headers: { Authorization: `Bearer ${keyInfo.apiKey}` } },
+        10_000,
+        "api.cohere.com"
+      );
+      if (!resp.ok || !Array.isArray(resp.json?.models)) {
+        return {
+          ok: false,
+          providerId,
+          checkedAt,
+          message: `Cohere /v1/models returned HTTP ${resp.status}.`,
+          verifiedFreeModels: [],
+          blockedPaidModels: [],
+          unverifiedModels: [],
+        };
+      }
+      const liveIds = new Set<string>(resp.json.models.map((m: any) => String(m?.name || "").trim()).filter(Boolean));
+      const verified = provider.models.filter((m) => liveIds.has(m.id) && m.freeStatus === "verified_free").map((m) => m.id);
+      const unverified = provider.models.filter((m) => liveIds.has(m.id) && m.freeStatus !== "verified_free").map((m) => m.id);
+      const missing = provider.models.filter((m) => !liveIds.has(m.id)).map((m) => m.id);
+      saveOrUpdateProvider({ id: provider.id, lastPricingCheckAt: checkedAt });
+      return {
+        ok: true,
+        providerId,
+        checkedAt,
+        message: `Checked ${liveIds.size} live model(s) on Cohere. ${verified.length} verified free, ${unverified.length} unverified${
+          missing.length ? `, ${missing.length} configured model(s) not listed on your key.` : "."
+        }`,
+        verifiedFreeModels: verified,
+        blockedPaidModels: missing,
+        unverifiedModels: unverified,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        providerId,
+        checkedAt,
+        message: redactSecretFromText(err?.message || "Could not refresh Cohere models.", keyInfo.apiKey),
+        verifiedFreeModels: [],
+        blockedPaidModels: [],
+        unverifiedModels: [],
+      };
+    }
+  }
+
+  // Cloudflare Workers AI: live model catalog check when both token and Account ID exist
+  if (provider.id === "cloudflare" && keyInfo.apiKey) {
+    const accountId = resolveProviderAccountId(provider);
+    if (accountId) {
+      try {
+        const resp = await safeFetchJson(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?per_page=100`,
+          { method: "GET", headers: { Authorization: `Bearer ${keyInfo.apiKey}` } },
+          10_000,
+          "api.cloudflare.com"
+        );
+        if (!resp.ok || !Array.isArray(resp.json?.result)) {
+          return {
+            ok: false,
+            providerId,
+            checkedAt,
+            message: `Cloudflare Workers AI model search returned HTTP ${resp.status}.`,
+            verifiedFreeModels: [],
+            blockedPaidModels: [],
+            unverifiedModels: [],
+          };
+        }
+        const liveIds = new Set<string>(resp.json.result.map((m: any) => String(m?.name || "").trim()).filter(Boolean));
+        const verified = provider.models.filter((m) => liveIds.has(m.id) && m.freeStatus === "verified_free").map((m) => m.id);
+        const unverified = provider.models.filter((m) => liveIds.has(m.id) && m.freeStatus !== "verified_free").map((m) => m.id);
+        const missing = provider.models.filter((m) => !liveIds.has(m.id)).map((m) => m.id);
+        saveOrUpdateProvider({ id: provider.id, lastPricingCheckAt: checkedAt });
+        return {
+          ok: true,
+          providerId,
+          checkedAt,
+          message: `Checked ${liveIds.size} live model(s) on Cloudflare Workers AI. ${verified.length} verified free, ${unverified.length} unverified${
+            missing.length ? `, ${missing.length} configured model(s) not listed on your account.` : "."
+          }`,
+          verifiedFreeModels: verified,
+          blockedPaidModels: missing,
+          unverifiedModels: unverified,
+        };
+      } catch (err: any) {
+        return {
+          ok: false,
+          providerId,
+          checkedAt,
+          message: redactSecretFromText(err?.message || "Could not refresh Cloudflare Workers AI models.", keyInfo.apiKey),
+          verifiedFreeModels: [],
+          blockedPaidModels: [],
+          unverifiedModels: [],
+        };
+      }
+    }
+  }
+
+  // Groq / NVIDIA NIM (and other OpenAI-compatible): live /models availability check when key exists
   if (provider.adapter === "openai_compatible" && provider.baseUrl && keyInfo.apiKey) {
     try {
       const host = new URL(provider.baseUrl).hostname;
@@ -1322,7 +1586,7 @@ export async function refreshProviderModelsAndPricing(providerId: string): Promi
         ok: true,
         providerId,
         checkedAt,
-        message: `Checked ${liveIds.size} live model(s) on ${provider.displayName}. ${verified.length} verified free, ${unverified.length} unverified/testing-only${
+        message: `Checked ${liveIds.size} live model(s) on ${provider.displayName}. ${verified.length} verified free, ${unverified.length} unverified${
           missing.length ? `, ${missing.length} configured model(s) not listed on your key.` : "."
         }`,
         verifiedFreeModels: verified,
@@ -1334,7 +1598,7 @@ export async function refreshProviderModelsAndPricing(providerId: string): Promi
         ok: false,
         providerId,
         checkedAt,
-        message: err?.message || `Could not refresh ${provider.displayName} models.`,
+        message: redactSecretFromText(err?.message || `Could not refresh ${provider.displayName} models.`, keyInfo.apiKey),
         verifiedFreeModels: [],
         blockedPaidModels: [],
         unverifiedModels: [],
@@ -1458,6 +1722,9 @@ export function getUsageSummary() {
       quotaExhausted: isProviderQuotaExhaustedToday(p),
       resetSchedule: p.freeQuota.resetSchedule,
       quotaResetAt: getNextDailyResetUtc(),
+      lastError: p.lastError || null,
+      lastErrorAt: p.lastErrorAt || null,
+      termsNotice: p.freeEligibility.termsNotice || null,
       expenditureNaira: 0,
     };
   });

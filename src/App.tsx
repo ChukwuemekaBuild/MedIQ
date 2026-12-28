@@ -11,11 +11,14 @@ import {
   Question,
   QuestionBookmark,
   QuizAttempt,
-  TextbookRecord,
   UserProfile,
 } from "./types";
-import { INITIAL_USER_PROFILE, MOCK_QUIZ_ATTEMPTS, DEFAULT_JAMB_CONFIG } from "./data/mockData";
-import { isOnline as checkOnlineStatus, syncOfflineAttempts } from "./utils/offlineStorage";
+import { INITIAL_USER_PROFILE, DEFAULT_JAMB_CONFIG } from "./data/mockData";
+import {
+  getStoredAttempts,
+  isOnline as checkOnlineStatus,
+  syncOfflineAttempts,
+} from "./utils/offlineStorage";
 import { useFirebase } from "./contexts/FirebaseContext";
 import {
   deleteBookmark,
@@ -31,8 +34,6 @@ import {
   fetchMaterials,
   fetchPlatformConfig,
   fetchPublicProfiles,
-  fetchStudentUploads,
-  fetchTextbooks,
   fetchUserAttempts,
   fetchUserBookmarks,
   subscribeUserNotifications,
@@ -57,27 +58,22 @@ import { LandingPage } from "./components/LandingPage";
 import { StudentDashboard } from "./components/StudentDashboard";
 import { PractitionerDashboard } from "./components/PractitionerDashboard";
 import { QuizEngine } from "./components/QuizEngine";
-import { HealthcareAiTools } from "./components/HealthcareAiTools";
 import { AiAssistant } from "./components/AiAssistant";
 import { AdminPortal } from "./components/AdminPortal";
 
-// Upgraded Ecosystem Modules (Phases 1–4)
+// Upgraded Ecosystem Modules
 import { MediqExplore } from "./components/MediqExplore";
 import { CourseLibrary } from "./components/CourseLibrary";
 import { AiTutor } from "./components/AiTutor";
-import { TextbookHub } from "./components/TextbookHub";
 import { QuestionGenerator } from "./components/QuestionGenerator";
 import { SmartFlashcards } from "./components/SmartFlashcards";
 import { AnalyticsAndWeakness } from "./components/AnalyticsAndWeakness";
-import { AnatomyExplorer } from "./components/AnatomyExplorer";
-import { VirtualLab } from "./components/VirtualLab";
-import { MedicalImageLearning } from "./components/MedicalImageLearning";
 import { StudyPlannerAndRevision } from "./components/StudyPlannerAndRevision";
 import { NotesAndResources } from "./components/NotesAndResources";
 import { StudyGroups } from "./components/StudyGroups";
 import { ChallengeArena } from "./components/ChallengeArena";
-import { MyUploads } from "./components/MyUploads";
 import { MediqCommunity } from "./components/MediqCommunity";
+import { PastQuestionsHub } from "./components/PastQuestionsHub";
 
 // Modals
 import { AuthModal } from "./components/AuthModal";
@@ -128,10 +124,9 @@ export function App() {
   const [quizBankScope, setQuizBankScope] = useState<"course" | "english">("course");
   const [tutorInitialPrompt, setTutorInitialPrompt] = useState<string>("");
 
-  // Firestore-backed collections
-  const [recentAttempts, setRecentAttempts] = useState<QuizAttempt[]>(MOCK_QUIZ_ATTEMPTS);
+  // Persistent & local quiz attempts (no fabricated stats)
+  const [recentAttempts, setRecentAttempts] = useState<QuizAttempt[]>(() => getStoredAttempts());
   const [bankQuestions, setBankQuestions] = useState<Question[]>([]);
-  const [textbooks, setTextbooks] = useState<TextbookRecord[]>([]);
   const [courses, setCourses] = useState<AcademicCourse[]>([]);
   const [englishQuestions, setEnglishQuestions] = useState<EnglishQuestion[]>([]);
   const [materials, setMaterials] = useState<LearningMaterial[]>([]);
@@ -139,7 +134,6 @@ export function App() {
   const [materialBookmarks, setMaterialBookmarks] = useState<MaterialBookmark[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [firestoreNotifications, setFirestoreNotifications] = useState<AppNotification[]>([]);
-  const [studentUploadsCount, setStudentUploadsCount] = useState<number>(0);
   const [joinedCommunitiesCount, setJoinedCommunitiesCount] = useState<number>(0);
   const [publicProfiles, setPublicProfiles] = useState<any[]>([]);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig>({
@@ -223,11 +217,10 @@ export function App() {
     };
   }, []);
 
-  // Load shared published bank questions, courses, English bank, materials, textbooks, and exam config
+  // Load shared published bank questions, courses, English bank, materials, and exam config
   const refreshSharedData = async () => {
     if (!firebaseUser) {
       setBankQuestions([]);
-      setTextbooks([]);
       setCourses([]);
       setEnglishQuestions([]);
       setMaterials([]);
@@ -235,9 +228,8 @@ export function App() {
       return;
     }
     try {
-      const [qs, tbs, cfg, crs, eng, mats, anns, pCfg] = await Promise.all([
+      const [qs, cfg, crs, eng, mats, anns, pCfg] = await Promise.all([
         fetchBankQuestions(false).catch(() => []),
-        fetchTextbooks(false).catch(() => []),
         fetchExamConfigFromDb().catch(() => null),
         fetchCourses(false).catch(() => []),
         fetchEnglishQuestions(false).catch(() => []),
@@ -246,7 +238,6 @@ export function App() {
         fetchPlatformConfig().catch(() => null),
       ]);
       setBankQuestions(qs);
-      setTextbooks(tbs);
       setCourses(crs);
       setEnglishQuestions(eng);
       setMaterials(mats);
@@ -266,11 +257,10 @@ export function App() {
   // Load personal quiz attempts and bookmarks from Firestore when authenticated
   useEffect(() => {
     if (!firebaseUser) {
-      setRecentAttempts(MOCK_QUIZ_ATTEMPTS);
+      setRecentAttempts(getStoredAttempts());
       setBookmarks([]);
       setMaterialBookmarks([]);
       setFirestoreNotifications([]);
-      setStudentUploadsCount(0);
       setJoinedCommunitiesCount(0);
       setPublicProfiles([]);
       return;
@@ -292,9 +282,6 @@ export function App() {
     fetchMaterialBookmarks(firebaseUser.uid)
       .then(setMaterialBookmarks)
       .catch(() => {});
-    fetchStudentUploads(firebaseUser.uid)
-      .then((list) => setStudentUploadsCount(list.length))
-      .catch(() => {});
     fetchCommunityMemberships(firebaseUser.uid)
       .then((list) => setJoinedCommunitiesCount(list.length))
       .catch(() => {});
@@ -307,12 +294,27 @@ export function App() {
     };
   }, [firebaseUser]);
 
-  const handleStartQuizWithTopic = (subject: string, topic: string) => {
-    setQuizBankScope(subject === "Use of English" ? "english" : "course");
-    setQuizSubject(subject);
-    setQuizTopic(topic);
+  const handleOpenCbtQuiz = (
+    subject?: string,
+    topic?: string,
+    bankScope?: "course" | "english"
+  ) => {
+    if (bankScope === "english" || subject === "Use of English") {
+      setQuizBankScope("english");
+      setQuizSubject("Use of English");
+    } else if (subject) {
+      setQuizBankScope("course");
+      setQuizSubject(subject);
+    } else if (bankScope) {
+      setQuizBankScope(bankScope);
+    }
+    setQuizTopic(topic || "All");
     setCurrentTab("quiz-engine");
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleStartQuizWithTopic = (subject: string, topic: string) => {
+    handleOpenCbtQuiz(subject, topic);
   };
 
   const handleStartCourseQuiz = (courseCode: string, courseTitle: string, topic?: string) => {
@@ -496,7 +498,7 @@ export function App() {
           onOpenAuth={() => setAuthModalOpen(true)}
         />
 
-        <div className="flex-1 min-w-0 flex flex-col pb-16 lg:pb-0">
+        <div className="flex-1 min-w-0 flex flex-col pb-20 lg:pb-0">
           {/* Calm Orientation Breadcrumb inside sub-views */}
           {showBreadcrumb && activeNavMeta && (
             <div className="bg-white/80 dark:bg-slate-900/60 border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 h-11 flex items-center justify-between gap-4 no-print">
@@ -529,8 +531,7 @@ export function App() {
               <LandingPage
                 onGetStarted={() => setCurrentTab("student-dashboard")}
                 onExplore={() => setCurrentTab("explore")}
-                onOpenQuiz={() => setCurrentTab("quiz-engine")}
-                onOpenMlTools={() => setCurrentTab("healthcare-ai")}
+                onOpenQuiz={handleOpenCbtQuiz}
                 onOpenAiAssistant={() => setCurrentTab("ai-tutor")}
                 onNavigate={setCurrentTab}
               />
@@ -552,14 +553,7 @@ export function App() {
                 onRemoveBookmark={handleRemoveBookmark}
                 onToggleMaterialBookmark={handleToggleMaterialBookmark}
                 onOpenAuth={() => setAuthModalOpen(true)}
-              />
-            )}
-
-            {currentTab === "my-uploads" && (
-              <MyUploads
-                courses={courses}
-                platformConfig={platformConfig}
-                onOpenAuth={() => setAuthModalOpen(true)}
+                onNavigate={setCurrentTab}
               />
             )}
 
@@ -573,7 +567,6 @@ export function App() {
 
             {currentTab === "explore" && (
               <MediqExplore
-                textbooks={textbooks}
                 questions={bankQuestions}
                 materials={materials}
                 onAskTutor={(prompt) => {
@@ -584,10 +577,6 @@ export function App() {
             )}
 
             {currentTab === "ai-tutor" && <AiTutor initialPrompt={tutorInitialPrompt} />}
-            {currentTab === "textbooks" && <TextbookHub textbooks={textbooks} />}
-            {currentTab === "anatomy" && <AnatomyExplorer />}
-            {currentTab === "virtual-lab" && <VirtualLab />}
-            {currentTab === "image-learning" && <MedicalImageLearning />}
 
             {/* PRACTISE PILLAR */}
             {currentTab === "quiz-engine" && (
@@ -600,32 +589,49 @@ export function App() {
                 bankQuestions={bankQuestions}
                 courses={courses}
                 englishQuestions={englishQuestions}
+                recentAttempts={recentAttempts}
                 bookmarks={bookmarks}
                 onToggleBookmark={handleToggleBookmark}
                 negativeMarkingPenalty={jambConfig.negativeMarkingPenalty ?? 0}
                 passingScorePercent={jambConfig.passingScorePercent ?? 50}
                 defaultQuestionCount={jambConfig.defaultQuestionCount ?? 10}
+                defaultDurationMinutes={jambConfig.defaultDurationMinutes ?? 30}
                 examInstructions={jambConfig.examInstructions || ""}
                 explanationTiming={jambConfig.explanationTiming || "after_submit"}
                 showAnswersAfterSubmit={jambConfig.showAnswersAfterSubmit ?? true}
-                randomizeOrder={jambConfig.randomizeOrder ?? false}
+                randomizeOrder={jambConfig.randomizeOrder ?? true}
                 randomizeOptions={jambConfig.randomizeOptions ?? true}
                 onQuestionsUpdated={refreshSharedData}
                 onQuizComplete={handleQuizComplete}
                 onReturnToDashboard={() => setCurrentTab("student-dashboard")}
+                onOpenPastQuestions={() => setCurrentTab("past-questions")}
+              />
+            )}
+
+            {currentTab === "past-questions" && (
+              <PastQuestionsHub
+                userId={firebaseUser?.uid || activeUser?.id || "guest"}
+                courses={courses}
+                bankQuestions={bankQuestions}
+                englishQuestions={englishQuestions}
+                bookmarks={bookmarks}
+                onToggleBookmark={handleToggleBookmark}
+                onStartCbtPractice={(subject, topic, scope) =>
+                  handleOpenCbtQuiz(subject, topic, scope)
+                }
+                onRecordAttempt={handleQuizComplete}
               />
             )}
 
             {currentTab === "question-generator" && (
               <QuestionGenerator
-                textbooks={textbooks}
                 courses={courses}
                 existingQuestions={bankQuestions}
                 onQuestionsUpdated={refreshSharedData}
               />
             )}
             {currentTab === "flashcards" && (
-              <SmartFlashcards courses={courses} textbooks={textbooks} />
+              <SmartFlashcards courses={courses} />
             )}
 
             {currentTab === "challenges" && (
@@ -636,8 +642,6 @@ export function App() {
               />
             )}
 
-            {currentTab === "healthcare-ai" && <HealthcareAiTools />}
-
             {currentTab === "ai-assistant" && (
               <AiAssistant userType={activeUser?.userType || "Student"} />
             )}
@@ -645,20 +649,30 @@ export function App() {
             {/* IMPROVE PILLAR */}
             {currentTab === "student-dashboard" && (
               <StudentDashboard
-                user={activeUser || { ...INITIAL_USER_PROFILE, fullName: "Guest Learner", userType: "University Student" }}
+                user={
+                  activeUser || {
+                    ...INITIAL_USER_PROFILE,
+                    fullName: "Guest Learner",
+                    userType: "University Student",
+                    institution: "MedIQ Academic Network",
+                    learningStreakDays: 0,
+                    quizAttemptsCount: recentAttempts.length,
+                    questionsAnswered: recentAttempts.reduce((acc, a) => acc + a.totalQuestions, 0),
+                    averageScorePercentage:
+                      recentAttempts.length > 0
+                        ? Math.round(
+                            recentAttempts.reduce((acc, a) => acc + a.scorePercentage, 0) /
+                              recentAttempts.length
+                          )
+                        : 0,
+                  }
+                }
                 recentAttempts={recentAttempts}
                 jambConfig={jambConfig}
                 announcements={announcements}
-                studentUploadsCount={studentUploadsCount}
                 joinedCommunitiesCount={joinedCommunitiesCount}
                 isSignedIn={Boolean(firebaseUser)}
-                onStartQuiz={(subject) => {
-                  if (subject) {
-                    setQuizBankScope(subject === "Use of English" ? "english" : "course");
-                    setQuizSubject(subject);
-                  }
-                  setCurrentTab("quiz-engine");
-                }}
+                onStartQuiz={handleOpenCbtQuiz}
                 onPracticeTopic={handleStartQuizWithTopic}
                 onOpenAiAssistant={() => setCurrentTab("ai-tutor")}
                 onNavigate={setCurrentTab}
@@ -669,7 +683,6 @@ export function App() {
             {currentTab === "analytics" && (
               <AnalyticsAndWeakness
                 attempts={recentAttempts}
-                textbooks={textbooks}
                 onPracticeTopic={handleStartQuizWithTopic}
               />
             )}
@@ -699,7 +712,6 @@ export function App() {
 
             {currentTab === "practitioner-dashboard" && (
               <PractitionerDashboard
-                onOpenMlTools={() => setCurrentTab("healthcare-ai")}
                 onOpenAiAssistant={() => setCurrentTab("ai-tutor")}
                 onOpenLibrary={() => setCurrentTab("course-library")}
               />
@@ -727,8 +739,13 @@ export function App() {
       {/* Thumb-friendly Bottom Navigation on Mobile */}
       <MobileBottomNav
         currentTab={currentTab}
+        isSignedIn={Boolean(firebaseUser)}
+        isProfileOpen={profileModalOpen}
         onSelectTab={setCurrentTab}
-        onOpenMenu={() => setMobileMenuOpen(true)}
+        onOpenProfile={() => {
+          if (activeUser) setProfileModalOpen(true);
+          else setAuthModalOpen(true);
+        }}
       />
 
       {/* Modals */}
@@ -742,7 +759,6 @@ export function App() {
         isOpen={searchModalOpen}
         onClose={() => setSearchModalOpen(false)}
         onSelectTopic={handleStartQuizWithTopic}
-        onOpenMlTools={() => setCurrentTab("healthcare-ai")}
         onOpenAiAssistant={() => setCurrentTab("ai-tutor")}
         onNavigate={(tab) => setCurrentTab(tab)}
         courses={courses}
