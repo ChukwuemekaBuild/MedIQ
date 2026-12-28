@@ -3,8 +3,13 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  // Configured base path for GitHub Pages deployment (repo: chukwuemekabuild/MedIQ -> /MedIQ/)
+  // Supports VITE_BASE override; preserves '/' during local dev server execution.
+  const base = process.env.VITE_BASE || (command === 'serve' ? '/' : '/MedIQ/');
+
   return {
+    base,
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

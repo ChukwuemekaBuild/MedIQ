@@ -2641,11 +2641,12 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
+    app.use("/MedIQ", express.static(distPath));
     app.use(express.static(distPath));
     app.all("/api/*", (_req, res) => {
       res.status(404).json({ success: false, error: "API endpoint not found." });
     });
-    app.get("*", (req, res) => {
+    app.get(["/MedIQ", "/MedIQ/*", "*"], (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
