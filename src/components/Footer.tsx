@@ -26,6 +26,17 @@ export const Footer: React.FC<FooterProps> = ({ onSelectTab }) => {
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Your intelligent examination preparation and academic learning platform for JAMB/UTME and University students across all disciplines.
           </p>
+          <div className="pt-1">
+            <a
+              href="https://whatsapp.com/channel/0029VbEejUgIHphBa4BuZT2q"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors shadow-xs"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              Join WhatsApp Channel
+            </a>
+          </div>
         </div>
 
         {/* Col 2: Core Platform Navigation */}
