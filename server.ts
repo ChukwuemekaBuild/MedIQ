@@ -68,7 +68,7 @@ import {
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: "25mb" }));
 
@@ -87,6 +87,7 @@ function isOriginAllowed(origin: string): boolean {
     const parsed = new URL(normalized);
     if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") return true;
     if (parsed.protocol === "https:" && /\.run\.app$/i.test(parsed.hostname)) return true;
+    if (parsed.protocol === "https:" && /\.onrender\.com$/i.test(parsed.hostname)) return true;
   } catch {
     return false;
   }
@@ -99,8 +100,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Mediq-User");
-    res.setHeader("Access-Control-Max-Age", "600");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Mediq-User, Accept, Origin");
+    res.setHeader("Access-Control-Max-Age", "86400");
   }
   if (req.method === "OPTIONS" && req.path.startsWith("/api/")) {
     return res.status(204).end();
@@ -1614,7 +1615,17 @@ const uploadImageMiddleware = multer({
   },
 });
 
-app.post("/api/materials/upload", (req, res) => {
+app.post("/api/materials/upload", async (req, res) => {
+  const auth = await verifyAdminRequest(req.headers.authorization, loadPublicFirebaseConfig());
+  if (!auth.ok) {
+    const isMissing = !req.headers.authorization || !req.headers.authorization.startsWith("Bearer ");
+    const statusCode = isMissing ? 401 : 403;
+    return res.status(statusCode).json({
+      success: false,
+      error: auth.error || (statusCode === 401 ? "Administrator sign-in token required." : "Administrator privileges required."),
+    });
+  }
+
   uploadMaterialMiddleware.single("file")(req, res, (err: any) => {
     if (err) {
       return res.status(400).json({ success: false, error: err?.message || "File upload failed." });

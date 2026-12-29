@@ -1659,32 +1659,59 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             >
                               {u.isRestricted ? "Restricted" : "Restrict"}
                             </button>
-                            <select
-                              value={u.role || "student"}
-                              disabled={!canManageTarget || isSelf}
-                              title={!canManageTarget ? "Only Super Admins can change admin or super admin roles" : undefined}
-                              onChange={async (e) => {
-                                const nextRole = e.target.value as any;
-                                try {
-                                  await adminUpdateUserRole(u.id, nextRole);
-                                  if (firebaseUser) {
-                                    await logAdminAction(firebaseUser.uid, firebaseUser.email || undefined, `ROLE_${nextRole.toUpperCase()}`, u.email || u.id);
-                                  }
-                                  setAllUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, role: nextRole } : x)));
-                                  flash("ok", `Updated role for ${u.fullName} to ${nextRole}.`);
-                                } catch (err: any) {
-                                  flash("err", err?.message || "Failed to update role.");
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                              <option value="student">Student</option>
-                              <option value="moderator">Moderator</option>
-                              <option value="educator">Educator</option>
-                              <option value="researcher">Researcher</option>
-                              {(isSuperAdmin || u.role === "admin") && <option value="admin">Administrator</option>}
-                              {(isSuperAdmin || u.role === "super_admin") && <option value="super_admin">Super Admin</option>}
-                            </select>
+                             <select
+                               value={u.role || "student"}
+                               disabled={!canManageTarget || isSelf}
+                               title={!canManageTarget ? "Only Super Admins can change admin or super admin roles" : undefined}
+                               onChange={async (e) => {
+                                 const nextRole = e.target.value as any;
+                                 try {
+                                   await adminUpdateUserRole(u.id, nextRole);
+                                   if (firebaseUser) {
+                                     await logAdminAction(firebaseUser.uid, firebaseUser.email || undefined, `ROLE_${nextRole.toUpperCase()}`, u.email || u.id);
+                                   }
+                                   setAllUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, role: nextRole } : x)));
+                                   flash("ok", `Updated role for ${u.fullName} to ${nextRole}.`);
+                                 } catch (err: any) {
+                                   flash("err", err?.message || "Failed to update role.");
+                                 }
+                               }}
+                               className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                             >
+                               <option value="student">Student</option>
+                               <option value="moderator">Moderator</option>
+                               <option value="educator">Educator</option>
+                               <option value="researcher">Researcher</option>
+                               {(isSuperAdmin || u.role === "admin") && <option value="admin">Administrator</option>}
+                               {(isSuperAdmin || u.role === "super_admin") && <option value="super_admin">Super Admin</option>}
+                             </select>
+                             {isSuperAdmin && !isSelf && (
+                               <button
+                                 type="button"
+                                 onClick={async () => {
+                                   const makeAdmin = u.role !== "admin" && u.role !== "super_admin";
+                                   const nextRole = makeAdmin ? "admin" : "student";
+                                   try {
+                                     await adminUpdateUserRole(u.id, nextRole);
+                                     if (firebaseUser) {
+                                       await logAdminAction(firebaseUser.uid, firebaseUser.email || undefined, `ROLE_${nextRole.toUpperCase()}`, u.email || u.id);
+                                     }
+                                     setAllUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, role: nextRole } : x)));
+                                     flash("ok", `${u.fullName} is now ${makeAdmin ? "an Administrator" : "a Student"}.`);
+                                   } catch (err: any) {
+                                     flash("err", err?.message || "Failed to toggle admin status.");
+                                   }
+                                 }}
+                                 className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                                   u.role === "admin" || u.role === "super_admin"
+                                     ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100"
+                                     : "bg-teal-50 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 hover:bg-teal-100"
+                                 }`}
+                                 title={u.role === "admin" || u.role === "super_admin" ? "Revoke Admin" : "Make Admin"}
+                               >
+                                 {u.role === "admin" || u.role === "super_admin" ? "Revoke Admin" : "Make Admin"}
+                               </button>
+                             )}
                             {isSuperAdmin && !isSelf && (
                               confirmDeleteUserId === u.id ? (
                                 <div className="flex items-center gap-1">

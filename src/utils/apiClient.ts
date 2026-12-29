@@ -96,7 +96,26 @@ export function installGlobalApiFetchBridge(): void {
       }
     })();
 
-    const response = await nativeFetch(rewrittenInput, init);
+    let response: Response;
+    try {
+      response = await nativeFetch(rewrittenInput, init);
+    } catch (netErr: any) {
+      if (isApiCall) {
+        const errorMsg = String(netErr?.message || netErr);
+        if (/failed to fetch|network\s*error|load\s*failed/i.test(errorMsg)) {
+          if (isGitHubPagesOrigin() && !API_BASE_URL) {
+            throw new Error(
+              "MedIQ backend API is not configured on this GitHub Pages deployment. Please configure VITE_API_BASE_URL in your build environment variables to point to your backend."
+            );
+          }
+          const destination = targetUrl || (API_BASE_URL ? `${API_BASE_URL}/api/...` : "backend server");
+          throw new Error(
+            `Unable to connect to backend server at ${destination}. If the backend is running on Render free tier, it may be waking up from a cold start (30–50s). Please wait a moment and try again.`
+          );
+        }
+      }
+      throw netErr;
+    }
 
     if (isApiCall) {
       const originalJson = response.json.bind(response);

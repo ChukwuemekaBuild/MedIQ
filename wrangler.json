@@ -1,0 +1,14 @@
+{
+  "name": "mediq",
+  "main": "./worker.ts",
+  "compatibility_date": "2024-09-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIQ_UPLOADS",
+      "bucket_name": "mediq-uploads"
+    }
+  ]
+}

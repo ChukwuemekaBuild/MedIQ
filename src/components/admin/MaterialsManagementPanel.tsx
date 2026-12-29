@@ -98,12 +98,38 @@ export const MaterialsManagementPanel: React.FC<MaterialsManagementPanelProps> =
       let fileSizeBytes = editing?.fileSizeBytes || 0;
 
       if (file) {
+        const currentUser = auth.currentUser;
+        if (!currentUser) {
+          throw new Error("You must be signed in as an administrator to upload learning materials.");
+        }
+        let token = "";
+        try {
+          token = await currentUser.getIdToken();
+        } catch {
+          throw new Error("Your sign-in session expired. Please sign in again.");
+        }
+        if (!token) {
+          throw new Error("Unable to retrieve administrator credentials. Please sign in again.");
+        }
+
         const fd = new FormData();
         fd.append("file", file);
-        const resp = await fetch("/api/materials/upload", { method: "POST", body: fd });
-        const json = await resp.json();
-        if (!resp.ok || !json.success || !json.file) {
-          throw new Error(json.error || "File upload failed.");
+        const resp = await fetch("/api/materials/upload", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          body: fd,
+        });
+        const json = await resp.json().catch(() => null);
+        if (!resp.ok || !json?.success || !json?.file) {
+          const fallbackErr =
+            resp.status === 401
+              ? "Sign-in session expired or unauthorized. Please re-authenticate."
+              : resp.status === 403
+              ? "Access denied: Administrator privileges required to upload learning materials."
+              : `File upload failed (HTTP ${resp.status}).`;
+          throw new Error(json?.error || fallbackErr);
         }
         fileName = json.file.originalName;
         storedFileName = json.file.storedFileName;
@@ -113,15 +139,10 @@ export const MaterialsManagementPanel: React.FC<MaterialsManagementPanelProps> =
 
         // Clean up old disk file if replacing
         if (editing?.storedFileName && editing.storedFileName !== storedFileName) {
-          auth.currentUser
-            ?.getIdToken()
-            .then((tok) =>
-              fetch(`/api/materials/files/${encodeURIComponent(editing.storedFileName!)}`, {
-                method: "DELETE",
-                headers: { Authorization: `Bearer ${tok}` },
-              })
-            )
-            .catch(() => {});
+          fetch(`/api/materials/files/${encodeURIComponent(editing.storedFileName!)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => {});
         }
       }
 
