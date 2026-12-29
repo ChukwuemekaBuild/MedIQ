@@ -7,17 +7,30 @@
  * ensures HTML error pages never surface cryptic JSON parse exceptions.
  */
 
-const rawBase =
-  typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE_URL
-    ? String(import.meta.env.VITE_API_BASE_URL).trim()
-    : "";
-
-export const API_BASE_URL = rawBase.replace(/\/+$/, "");
+export const DEFAULT_PRODUCTION_RENDER_URL = "https://mediq-1-zg7g.onrender.com";
 
 export function isGitHubPagesOrigin(): boolean {
   if (typeof window === "undefined" || !window.location) return false;
   return /\.github\.io$/i.test(window.location.hostname || "");
 }
+
+const rawBase =
+  typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE_URL
+    ? String(import.meta.env.VITE_API_BASE_URL).trim()
+    : "";
+
+export function computeApiBaseUrl(): string {
+  if (rawBase) {
+    return rawBase.replace(/\/+$/, "");
+  }
+  // Automatic fallback when hosted on GitHub Pages:
+  if (typeof window !== "undefined" && isGitHubPagesOrigin()) {
+    return DEFAULT_PRODUCTION_RENDER_URL;
+  }
+  return "";
+}
+
+export const API_BASE_URL = computeApiBaseUrl();
 
 export function hasConfiguredBackend(): boolean {
   if (API_BASE_URL) return true;
